@@ -64,6 +64,11 @@ impl Ui {
         win.present();
     }
     pub(super) fn choose_copies(self: &Handle, entry: &Entry) {
+        if self.cleaning.get() {
+            self.status
+                .set_text("Automatische Löschung läuft. Bitte gleich erneut versuchen.");
+            return;
+        }
         let (win, body) = self.modal("Kopien löschen");
         body.append(&label("Welche Kopien löschen?", "title"));
         let list = gtk::Box::new(Vertical, 10);
@@ -81,12 +86,16 @@ impl Ui {
             list.append(&details(&file.path.display().to_string()));
         }
         let mut choices = vec![local];
+        let policy = crate::policy::Policy::load().unwrap_or_default();
         for r in &entry.remotes {
             let check = gtk::CheckButton::with_label(&r.label());
             check.set_active(entry.remotes.len() == 1);
             list.append(&check);
             list.append(&details(&r.location()));
             list.append(&details(&r.url()));
+            if let Some(t) = r.expires(&policy) {
+                list.append(&details(&t));
+            }
             choices.push(check);
         }
         if !entry.remotes.is_empty() {

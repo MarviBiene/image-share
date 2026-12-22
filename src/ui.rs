@@ -1,4 +1,7 @@
 mod deletion;
+mod expiry;
+mod import;
+mod tray;
 use crate::{
     config::Profiles,
     copies,
@@ -38,9 +41,13 @@ pub struct Ui {
     busy: Cell<bool>,
     settings_open: Cell<bool>,
     resident: Cell<bool>,
+    tray_ready: Cell<bool>,
+    cleaning: Cell<bool>,
     tool: Cell<Tool>,
     color: gtk::DropDown,
     width: gtk::SpinButton,
+    text: gtk::Entry,
+    font_size: gtk::SpinButton,
 }
 
 pub fn label(text: &str, class: &str) -> gtk::Label {
@@ -142,6 +149,10 @@ impl Ui {
         path.set_selectable(true);
         path.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         home.append(&path);
+        home.append(&label(
+            "Bild hier ablegen, um es zu bearbeiten oder hochzuladen.",
+            "hint",
+        ));
         let history = gtk::Box::new(Vertical, 5);
         home.append(&scroll(&history));
         stack.add_named(&home, Some("history"));
@@ -153,10 +164,16 @@ impl Ui {
         let pen = gtk::ToggleButton::with_label("Stift");
         let black = gtk::ToggleButton::with_label("Schwärzen");
         let white = gtk::ToggleButton::with_label("Weiß abdecken");
+        let arrow = gtk::ToggleButton::with_label("Pfeil");
+        let text_tool = gtk::ToggleButton::with_label("Text");
+        let crop = gtk::ToggleButton::with_label("Zuschneiden");
+        for b in [&arrow, &text_tool, &crop] {
+            b.set_group(Some(&pen));
+        }
         black.set_group(Some(&pen));
         white.set_group(Some(&pen));
         pen.set_active(true);
-        for button in [&pen, &black, &white] {
+        for button in [&pen, &arrow, &text_tool, &black, &white, &crop] {
             toolbar.append(button);
         }
         let color =
@@ -164,6 +181,25 @@ impl Ui {
         let width = gtk::SpinButton::with_range(1., 60., 1.);
         width.set_value(5.);
         width.set_tooltip_text(Some("Strichstärke in Pixeln"));
+        let row = gtk::ScrolledWindow::builder()
+            .child(&toolbar)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .build();
+        edit.append(&row);
+        let toolbar = gtk::Box::new(Horizontal, 6);
+        let text = gtk::Entry::builder()
+            .placeholder_text("Text eingeben, dann ins Bild klicken")
+            .max_length(400)
+            .hexpand(true)
+            .visible(false)
+            .build();
+        let font_size = gtk::SpinButton::with_range(8., 240., 1.);
+        font_size.set_value(32.);
+        font_size.set_visible(false);
+        font_size.set_tooltip_text(Some("Schriftgröße in Pixeln"));
+        toolbar.append(&text);
+        toolbar.append(&font_size);
         toolbar.append(&color);
         toolbar.append(&width);
         let undo = gtk::Button::from_icon_name("edit-undo-symbolic");
@@ -186,6 +222,7 @@ impl Ui {
             .hexpand(true)
             .content_height(180)
             .build();
+        area.set_focusable(true);
         area.set_cursor_from_name(Some("crosshair"));
         area.add_css_class("canvas");
         let viewport = gtk::ScrolledWindow::builder()
@@ -241,23 +278,27 @@ impl Ui {
             busy: Cell::new(false),
             settings_open: Cell::new(false),
             resident: Cell::new(false),
+            tray_ready: Cell::new(false),
+            cleaning: Cell::new(false),
             tool: Cell::new(Tool::Pen),
             color,
             width,
+            text,
+            font_size,
         });
-        for (button, tool) in [(pen, Tool::Pen), (black, Tool::Black), (white, Tool::White)] {
+        for (button, tool) in [
+            (pen, Tool::Pen),
+            (black, Tool::Black),
+            (white, Tool::White),
+            (arrow, Tool::Arrow),
+            (text_tool, Tool::Text),
+            (crop, Tool::Crop),
+        ] {
             let weak = Rc::downgrade(&ui);
             button.connect_toggled(move |b| {
                 if b.is_active() {
                     if let Some(u) = weak.upgrade() {
-                        u.tool.set(tool);
-                        u.width.set_sensitive(tool == Tool::Pen);
-                        u.color.set_sensitive(tool == Tool::Pen);
-                        u.status.set_text(if tool == Tool::Pen {
-                            "Mit gedrückter Maustaste zeichnen."
-                        } else {
-                            "Rechteck aufziehen. Die markierten Pixel werden vollständig abgedeckt."
-                        });
+                        u.select_tool(tool);
                     }
                 }
             });
@@ -299,21 +340,57 @@ impl Ui {
             }
         });
         ui.bind_canvas();
+        ui.drops();
+        ui.schedule();
+        if let Some(bus) = app.dbus_connection() {
+            if let Err(e) = ui.tray(&bus) {
+                ui.status
+                    .set_text(&format!("Infobereich nicht verfügbar. {e}"));
+            }
+        }
         let weak = Rc::downgrade(&ui);
         ui.win.connect_close_request(move |_| {
             if let Some(u) = weak.upgrade() {
-                if u.busy.get() {
-                    return glib::Propagation::Stop;
+                if !u.busy.get() && !u.settings_open.get() {
+                    if u.tray_ready.get() && crate::policy::Policy::load().is_ok_and(|p| p.hide) {
+                        u.resident.set(true);
+                        u.win.set_visible(false);
+                    } else if !u.cleaning.get() {
+                        u.leave(|u| u.quit());
+                    } else {
+                        u.status
+                            .set_text("Löschung läuft. Bitte anschließend beenden.");
+                    }
                 }
-                if u.dirty() {
-                    u.leave(|u| u.quit());
-                    return glib::Propagation::Stop;
-                }
+                return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
         });
         ui.refresh_profile();
         ui
+    }
+    fn select_tool(&self, tool: Tool) {
+        self.tool.set(tool);
+        self.width.set_visible(tool != Tool::Text);
+        self.width
+            .set_sensitive(matches!(tool, Tool::Pen | Tool::Arrow));
+        self.color
+            .set_sensitive(matches!(tool, Tool::Pen | Tool::Text | Tool::Arrow));
+        self.text.set_visible(tool == Tool::Text);
+        self.font_size.set_visible(tool == Tool::Text);
+        if tool == Tool::Text {
+            self.text.grab_focus();
+        }
+        let hint = match tool {
+            Tool::Pen => "Mit gedrückter Maustaste zeichnen.",
+            Tool::Arrow => "Vom Anfang zur Pfeilspitze ziehen.",
+            Tool::Text => "Text eingeben und die linke obere Ecke im Bild anklicken.",
+            Tool::Crop => {
+                "Rechteck aufziehen und loslassen. Strg+Z macht den Zuschnitt rückgängig."
+            }
+            _ => "Rechteck zum Abdecken aufziehen. Du kannst auch am grauen Rand beginnen.",
+        };
+        self.status.set_text(hint);
     }
     fn bind_canvas(self: &Handle) {
         let weak = Rc::downgrade(self);
@@ -339,7 +416,18 @@ impl Ui {
                     (1., 1., 1.),
                 ];
                 let rgb = colors[u.color.selected() as usize];
-                u.modify(|d| d.begin(u.view(), (x, y), u.tool.get(), rgb, u.width.value()));
+                if u.tool.get() == Tool::Text {
+                    let text = u.text.text();
+                    if text.trim().is_empty() {
+                        u.text.grab_focus();
+                        u.status.set_text("Bitte zuerst den Text eingeben.");
+                        return;
+                    }
+                    u.area.grab_focus();
+                    u.modify(|d| d.text(u.view(), (x, y), &text, rgb, u.font_size.value()));
+                } else {
+                    u.modify(|d| d.begin(u.view(), (x, y), u.tool.get(), rgb, u.width.value()));
+                }
             }
         });
         let handler = |end: bool| {
@@ -382,7 +470,17 @@ impl Ui {
     }
     fn modify(&self, apply: impl FnOnce(&mut Document)) {
         if let Some(doc) = self.doc.borrow_mut().as_mut() {
+            let before = doc.size();
             apply(doc);
+            let (w, h) = doc.size();
+            if before != (w, h) {
+                self.heading
+                    .set_text(&format!("Bild bearbeiten   ·   {w} × {h}"));
+                if self.actual.is_active() {
+                    self.area.set_content_width(w as i32);
+                    self.area.set_content_height(h as i32);
+                }
+            }
             self.save.set_sensitive(doc.dirty());
             self.undo.set_sensitive(doc.dirty());
             self.redo.set_sensitive(doc.can_redo());
@@ -399,6 +497,9 @@ impl Ui {
         if !self.dirty() {
             next(self);
             return;
+        }
+        if !self.win.is_visible() {
+            self.win.present();
         }
         let u = self.clone();
         let dialog = gtk::AlertDialog::builder()
@@ -475,6 +576,9 @@ impl Ui {
             if let Some(u) = weak.upgrade() {
                 u.settings_open.set(false);
                 u.refresh_profile();
+                if u.doc.borrow().is_none() {
+                    u.gallery();
+                }
             }
         });
     }
@@ -489,7 +593,10 @@ impl Ui {
         self.resident.set(true);
     }
     fn finish_hidden(&self) {
-        if self.resident.get() {
+        if self.resident.get()
+            || self.cleaning.get()
+            || (self.tray_ready.get() && crate::policy::Policy::load().is_ok_and(|p| p.hide))
+        {
             self.doc.replace(None);
             self.link.set_text("");
             self.link.set_visible(false);
@@ -547,6 +654,7 @@ impl Ui {
     }
     fn page(self: &Handle, paths: Rc<copies::History>, offset: usize) {
         const PAGE: usize = 12;
+        let policy = crate::policy::Policy::load().unwrap_or_default();
         for (path, entry) in paths.iter().skip(offset).take(PAGE) {
             let row = gtk::Box::new(Horizontal, 15);
             if entry.local.is_some() {
@@ -597,6 +705,15 @@ impl Ui {
                 n => info.push_str(&format!("   ·   {n} Uploads")),
             }
             desc.append(&label(&info, "hint"));
+            if let Some(deadline) = entry
+                .remotes
+                .iter()
+                .filter_map(|r| r.deadline_time(&policy).map(|t| (t, r)))
+                .min_by_key(|(t, _)| *t)
+                .and_then(|(_, r)| r.expires(&policy))
+            {
+                desc.append(&label(&deadline, "hint"));
+            }
             row.append(&desc);
             let line = gtk::Box::new(Horizontal, 8);
             if entry.local.is_some() {
@@ -612,6 +729,11 @@ impl Ui {
             } else {
                 row.set_hexpand(true);
                 line.append(&row);
+            }
+            if !entry.remotes.is_empty() {
+                let copy = self.copy_button(entry);
+                copy.set_valign(Align::Center);
+                line.append(&copy);
             }
             let trash = gtk::Button::from_icon_name("user-trash-symbolic");
             trash.set_tooltip_text(Some("Kopien zum Löschen auswählen …"));
@@ -641,6 +763,7 @@ impl Ui {
             .set_tooltip_text(Some(&doc.path.display().to_string()));
         self.link.set_visible(false);
         self.actual.set_active(false);
+        self.text.set_text("");
         self.doc.replace(Some(doc));
         self.modify(|_| {});
         self.stack.set_visible_child_name("editor");
@@ -648,7 +771,7 @@ impl Ui {
             self.history.remove(&w);
         }
         self.status
-            .set_text("Lokal gespeichert. Zeichne frei oder ziehe ein Rechteck zum Abdecken auf.");
+            .set_text("Lokal gespeichert. Wähle oben ein Werkzeug zum Bearbeiten.");
     }
     pub fn start(self: &Handle, shortcut: bool, full: bool) {
         if self.busy.get() || self.settings_open.get() {

@@ -1,5 +1,6 @@
 //! Per-upload receipts contain only the original target and local path.
 //! Always obtain authentication options from a matching saved profile.
+use crate::policy::{Deadline, Policy};
 use crate::{
     config::{parse_port, Profiles, Settings},
     editor, transfer,
@@ -21,6 +22,7 @@ pub struct Remote {
     name: String,
     target: Settings,
     uploaded: Option<i64>,
+    deadline: Option<Deadline>,
 }
 impl Remote {
     fn new(cfg: &Settings, name: &str, uploaded: Option<i64>) -> Result<Self, String> {
@@ -39,6 +41,7 @@ impl Remote {
             name: name.into(),
             target,
             uploaded,
+            deadline: None,
         })
     }
     pub fn url(&self) -> String {
@@ -50,6 +53,19 @@ impl Remote {
             .and_then(|t| glib::DateTime::from_unix_local(t).ok())
             .and_then(|d| d.format("%d.%m.%Y um %H:%M:%S").ok());
         date.map_or_else(|| "Serverkopie".into(), |d| format!("Serverkopie vom {d}"))
+    }
+    pub fn deadline_time(&self, policy: &Policy) -> Option<i64> {
+        self.deadline
+            .as_ref()
+            .filter(|d| policy.applies(d))
+            .map(|d| d.time)
+    }
+    pub fn expires(&self, policy: &Policy) -> Option<String> {
+        let time = glib::DateTime::from_unix_local(self.deadline_time(policy)?)
+            .ok()?
+            .format("%d.%m.%Y um %H:%M")
+            .ok()?;
+        Some(format!("Löschung geplant für {time}"))
     }
     pub fn location(&self) -> String {
         let t = &self.target;
@@ -83,6 +99,10 @@ impl Remote {
             .create(dir)
             .map_err(|e| e.to_string())?;
         let ini = glib::KeyFile::new();
+        if let Some(d) = &self.deadline {
+            ini.set_int64("Upload", "Expires", d.time);
+            ini.set_string("Upload", "Generation", &d.generation);
+        }
         ini.set_int64("Upload", "Time", self.uploaded.ok_or("Zeitpunkt fehlt.")?);
         let port = self.target.port.map(|p| p.to_string()).unwrap_or_default();
         for (k, v) in [
@@ -125,11 +145,30 @@ impl Remote {
         if !local.is_absolute() || local.file_stem().is_none() {
             return Err("Ungültiger Dateipfad.".into());
         }
-        Ok((local, Self::new(&target, name, Some(stamp))?))
+        let mut r = Self::new(&target, name, Some(stamp))?;
+        if let (Ok(time), Ok(generation)) = (
+            ini.int64("Upload", "Expires"),
+            ini.string("Upload", "Generation"),
+        ) {
+            if time > stamp && stamp > 0 {
+                r.deadline = Some(Deadline {
+                    time,
+                    generation: generation.into(),
+                });
+            }
+        }
+        Ok((local, r))
     }
 }
 pub fn remember(local: &Path, cfg: &Settings, name: &str) -> Result<(), String> {
-    Remote::new(cfg, name, Some(glib::real_time() / 1_000_000))?.save(&root(), local)
+    let now = glib::real_time() / 1_000_000;
+    let mut r = Remote::new(cfg, name, Some(now))?;
+    let policy = Policy::load();
+    if let Ok(p) = &policy {
+        r.deadline = p.deadline(now);
+    }
+    r.save(&root(), local)?;
+    policy.map(|_| ())
 }
 
 // Only independently enumerated files from the screenshot folder may be
@@ -235,6 +274,43 @@ fn parse_link(link: &str, cfg: &Settings, dir: &Path) -> Result<Remote, String> 
     Ok(remote)
 }
 
+// Use a server-only path. Local files aren't enumerated or passed to the timer.
+pub fn next_due(now: i64, skipped: &[String]) -> Result<Option<Remote>, String> {
+    let p = Policy::load()?;
+    if !p.enabled() {
+        return Ok(None);
+    }
+    Ok(due(&root(), &p, now, skipped))
+}
+fn due(dir: &Path, policy: &Policy, now: i64, skipped: &[String]) -> Option<Remote> {
+    collect(vec![], dir)
+        .0
+        .into_iter()
+        .flat_map(|(_, item)| item.remotes)
+        .filter(|r| {
+            r.deadline
+                .as_ref()
+                .is_some_and(|d| policy.applies(d) && d.time <= now)
+                && !skipped.contains(&r.location())
+        })
+        .min_by_key(|r| r.deadline.as_ref().map(|d| d.time))
+}
+pub fn expire(remote: Remote) -> Result<(), String> {
+    let (_, fresh) = Remote::read(&remote.file(&root()))?;
+    if !fresh.matches(&remote.target)
+        || fresh.uploaded != remote.uploaded
+        || !fresh.deadline.as_ref().is_some_and(|d| {
+            d.time <= glib::real_time() / 1_000_000 && Policy::load().is_ok_and(|p| p.applies(d))
+        })
+    {
+        return Err("Löschfrist wurde geändert.".into());
+    }
+    delete(Entry {
+        local: None,
+        remotes: vec![fresh],
+    })
+    .map(|_| ())
+}
 pub fn delete(selection: Entry) -> Result<String, String> {
     let profiles = if selection.remotes.is_empty() {
         Profiles::default()
@@ -471,6 +547,32 @@ mod tests {
         assert_eq!(h.len(), 1);
         assert!(h[0].1.local.is_none());
         assert_eq!(h[0].1.remotes[0].name, A);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn expiration_ignores_legacy_newer_and_cancelled_deadlines() {
+        let (dir, path) = fixture();
+        let mut p = Policy::default();
+        p.change(true);
+        p.count = 1;
+        p.unit = 0;
+        Remote::new(&cfg(), A, Some(12))
+            .unwrap()
+            .save(&dir, &path)
+            .unwrap();
+        let mut new = Remote::new(&cfg(), B, Some(100)).unwrap();
+        new.deadline = p.deadline(100);
+        new.save(&dir, &path).unwrap();
+        assert!(due(&dir, &p, 159, &[]).is_none());
+        let next = due(&dir, &p, 160, &[]).unwrap();
+        assert_eq!(next.name, B);
+        assert!(due(&dir, &p, 200, &[next.location()]).is_none());
+        p.change(false);
+        assert!(due(&dir, &p, 200, &[]).is_none());
+        p.change(true);
+        assert!(due(&dir, &p, 200, &[]).is_none());
+        assert!(path.exists());
         fs::remove_dir_all(dir).unwrap();
     }
 }

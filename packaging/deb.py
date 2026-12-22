@@ -60,7 +60,7 @@ Section: graphics
 Priority: optional
 Maintainer: Image Share contributors <noreply@users.noreply.github.com>
 Homepage: https://github.com/MarviBiene/image-share
-Depends: kde-spectacle (>= 4:6.3), openssh-client, ksshaskpass, libgtk-4-1 (>= 4.12), libglib2.0-0t64, libgdk-pixbuf-2.0-0, libpango-1.0-0, libcairo2, libc6 (>= 2.38), libgcc-s1
+Depends: kde-spectacle (>= 4:6.3), openssh-client, ksshaskpass, libgtk-4-1 (>= 4.12), libglib2.0-0t64, libgdk-pixbuf-2.0-0, webp-pixbuf-loader, libpango-1.0-0, libcairo2, libc6 (>= 2.38), libgcc-s1
 Description: Capture, edit and share screenshots on KDE Plasma
  Save PNG files locally and draw on them or redact sensitive details.
  Optionally upload over SFTP and copy the HTTPS link to the clipboard.

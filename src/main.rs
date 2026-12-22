@@ -3,6 +3,7 @@ mod autostart;
 mod config;
 mod copies;
 mod editor;
+mod policy;
 mod preferences;
 mod services;
 mod shortcuts;

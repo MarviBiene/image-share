@@ -30,6 +30,64 @@ fn switch_row(parent: &gtk::Box, title: &str, info: &str) -> gtk::Switch {
     parent.append(&row);
     state
 }
+fn behavior() -> gtk::Box {
+    let panel = page();
+    panel.append(&label("Hintergrund", "title"));
+    let hide = switch_row(
+        &panel,
+        "Beim Schließen im Infobereich bleiben",
+        "Ein Klick auf das Symbol öffnet Image Share. Rechtsklick zeigt das Menü mit „Beenden“.",
+    );
+    panel.append(&label("Automatische Löschung", "section"));
+    let enable = switch_row(
+        &panel,
+        "Nur neue Serverkopien löschen",
+        "Lokale Bilder bleiben erhalten. Die Frist beginnt mit dem erfolgreichen Upload.",
+    );
+    let row = gtk::Box::new(Horizontal, 8);
+    let count = gtk::SpinButton::with_range(1., 3650., 1.);
+    count.set_numeric(true);
+    let units = gtk::DropDown::from_strings(&["Minuten", "Stunden", "Tage"]);
+    row.append(&label("Löschen nach", "caption"));
+    row.append(&count);
+    row.append(&units);
+    panel.append(&row);
+    panel.append(&label("Image Share prüft fällige Uploads im laufenden Betrieb. Bei geschlossener App holt es die Löschung nach dem nächsten Start nach. Für passwortgeschützte Verbindungen kann KDE nachfragen.","hint"));
+    panel.append(&label("Das Löschen auf dem Server ist endgültig. Eine neue Frist gilt nur für neue Uploads. Ausschalten und Speichern verwirft alle offenen Fristen.","hint"));
+    let save = gtk::Button::with_label("Übernehmen");
+    save.add_css_class("primary");
+    save.set_halign(Align::Start);
+    let note = label("", "hint");
+    panel.append(&save);
+    panel.append(&note);
+    let policy = crate::policy::Policy::load().unwrap_or_else(|e| {
+        note.set_text(&e);
+        Default::default()
+    });
+    hide.set_active(policy.hide);
+    count.set_value(policy.count as f64);
+    units.set_selected(policy.unit);
+    enable.set_active(policy.enabled());
+    row.set_sensitive(policy.enabled());
+    enable.connect_active_notify(move |s| row.set_sensitive(s.is_active()));
+    let stored = std::cell::RefCell::new(policy);
+    save.connect_clicked(move |_| {
+        count.update();
+        let mut policy = stored.borrow().clone();
+        policy.count = count.value_as_int();
+        policy.unit = units.selected();
+        policy.hide = hide.is_active();
+        policy.change(enable.is_active());
+        match policy.save() {
+            Ok(()) => {
+                stored.replace(policy);
+                note.set_text("Einstellungen gespeichert.");
+            }
+            Err(e) => note.set_text(&e),
+        }
+    });
+    panel
+}
 fn general() -> gtk::Box {
     let panel = page();
     panel.append(&label("Allgemein", "title"));
@@ -486,6 +544,12 @@ pub fn show(parent: &gtk::ApplicationWindow, uploads: bool, done: impl Fn() + 's
             "Allgemein",
             "preferences-system-symbolic",
             general(),
+        ),
+        (
+            "background",
+            "Hintergrund",
+            "preferences-system-time-symbolic",
+            behavior(),
         ),
         ("keys", "Tastenkürzel", "input-keyboard-symbolic", keys),
         (
