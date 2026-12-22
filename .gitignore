@@ -1,0 +1,9 @@
+/target/
+/dist/
+*.deb
+*.part
+*.ini
+*.pem
+*.key
+.env
+.env.*
