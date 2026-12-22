@@ -12,6 +12,8 @@ pub struct Settings {
     pub base: String,
     pub quick: bool,
     pub password: bool,
+    /// Optional local path only. Key material is handled by OpenSSH.
+    pub identity: String,
     pub port: Option<u16>,
 }
 
@@ -73,9 +75,42 @@ impl Settings {
         Ok(())
     }
 
+    // Check availability at use time, so a detached drive never prevents
+    // opening the settings dialog or using a different profile.
+    pub fn identity_file(&self) -> Result<Option<PathBuf>, String> {
+        if self.password || self.identity.is_empty() {
+            return Ok(None);
+        }
+        let path = resolve_identity(&self.identity)?;
+        if !path.is_file() {
+            return Err("Die gewählte Schlüsseldatei fehlt oder ist nicht zugänglich. Bitte erneut auswählen.".into());
+        }
+        Ok(Some(path))
+    }
     pub fn link(&self, name: &str) -> String {
         format!("{}/{}", self.base.trim_end_matches('/'), name)
     }
+}
+
+pub fn resolve_identity(value: &str) -> Result<PathBuf, String> {
+    if value.chars().any(char::is_control) || value.contains('%') || value.contains("${") {
+        return Err("Der Schlüsselpfad enthält unzulässige Zeichen.".into());
+    }
+    let path = if let Some(rest) = value.strip_prefix("~/") {
+        glib::home_dir().join(rest)
+    } else {
+        PathBuf::from(value)
+    };
+    if !path.is_absolute() {
+        return Err("Bitte einen absoluten Schlüsselpfad oder ~/… angeben.".into());
+    }
+    if path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("pub"))
+    {
+        return Err("Bitte den privaten Schlüssel auswählen. Die Datei mit .pub ist der öffentliche Schlüssel.".into());
+    }
+    Ok(path)
 }
 
 #[derive(Default, Clone, Debug, PartialEq)]
@@ -120,6 +155,7 @@ impl Profiles {
                 directory: read("Directory")?,
                 base: read("URL")?,
                 quick: ini.boolean(&group, "Quick").unwrap_or(false),
+                identity: read("IdentityFile").unwrap_or_default(),
                 password: ini.boolean(&group, "PasswordPrompt").unwrap_or(false),
                 port: if legacy {
                     None
@@ -167,6 +203,9 @@ impl Profiles {
                 "Port",
                 &cfg.port.map(|p| p.to_string()).unwrap_or_default(),
             );
+            if !cfg.password && !cfg.identity.is_empty() {
+                ini.set_string(&group, "IdentityFile", &cfg.identity);
+            }
             ini.set_boolean(&group, "PasswordPrompt", cfg.password);
             ini.set_boolean(&group, "Quick", cfg.quick);
         }
@@ -198,8 +237,10 @@ mod tests {
         cfg.quick = true;
         cfg.password = true;
         cfg.port = Some(2222);
+        let mut old = sample();
+        old.identity = "~/.ssh/Mein Schlüssel".to_string();
         let mut cfg = Profiles {
-            services: vec![sample(), cfg],
+            services: vec![old, cfg],
             active: Some(1),
         };
         cfg.save_to(&file).unwrap();
@@ -224,6 +265,28 @@ mod tests {
             base: "https://img.example.org:8443/i/".into(),
             ..Default::default()
         }
+    }
+    #[test]
+    fn key_paths() {
+        assert_eq!(
+            resolve_identity("~/.ssh/Mein Schlüssel").unwrap(),
+            glib::home_dir().join(".ssh/Mein Schlüssel")
+        );
+        for bad in [
+            "id_rsa",
+            "/tmp/id.pub",
+            "/tmp/id.PUB",
+            "/tmp/id\nfoo",
+            "/tmp/%h",
+        ] {
+            assert!(resolve_identity(bad).is_err());
+        }
+        let mut cfg = sample();
+        assert_eq!(cfg.identity_file().unwrap(), None);
+        cfg.identity = "/missing-key-for-image-share-test".into();
+        assert!(cfg.identity_file().is_err());
+        cfg.password = true;
+        assert_eq!(cfg.identity_file().unwrap(), None);
     }
     #[test]
     fn paths_and_urls() {

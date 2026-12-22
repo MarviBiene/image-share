@@ -1,5 +1,5 @@
 use crate::{
-    config::{parse_port, Profiles, Settings},
+    config::{parse_port, resolve_identity, Profiles, Settings},
     transfer,
     ui::label,
 };
@@ -19,6 +19,7 @@ struct Form {
     folder: gtk::Entry,
     base: gtk::Entry,
     auth: gtk::DropDown,
+    identity: gtk::Entry,
     quick: gtk::CheckButton,
     remove: gtk::Button,
     status: gtk::Label,
@@ -49,9 +50,11 @@ impl Form {
         self.folder.set_text(&data.directory);
         self.base.set_text(&data.base);
         self.auth.set_selected(u32::from(data.password));
+        self.identity.set_text(&data.identity);
         self.quick.set_active(data.quick);
-        self.status
-            .set_text("Die Anmeldung wird beim Test oder Upload angefordert.");
+        self.status.set_text(
+            "Der Test schreibt ein kleines Testbild, benennt es um, liest es und löscht es wieder.",
+        );
     }
     fn read(&self) -> Result<Settings, String> {
         let cfg = Settings {
@@ -61,9 +64,63 @@ impl Form {
             quick: self.quick.is_active(),
             port: parse_port(&self.port.text())?,
             password: self.auth.selected() == 1,
+            identity: if self.auth.selected() == 0 {
+                self.identity.text().to_string()
+            } else {
+                String::new()
+            },
         };
         cfg.validate()?;
+        cfg.identity_file()?;
         Ok(cfg)
+    }
+
+    async fn choose_identity(&self) {
+        let chooser = gtk::FileDialog::builder()
+            .title("Privaten SSH-Schlüssel auswählen")
+            .accept_label("Auswählen")
+            .modal(true)
+            .build();
+        let ssh = glib::home_dir().join(".ssh");
+        if let Some(path) = resolve_identity(&self.identity.text())
+            .ok()
+            .filter(|p| p.is_file())
+        {
+            chooser.set_initial_file(Some(&gio::File::for_path(path)));
+        } else if ssh.is_dir() {
+            chooser.set_initial_folder(Some(&gio::File::for_path(ssh)));
+        }
+        let file = match chooser.open_future(Some(&self.win)).await {
+            Ok(file) => file,
+            Err(e)
+                if e.matches(gtk::DialogError::Dismissed)
+                    || e.matches(gtk::DialogError::Cancelled) =>
+            {
+                return
+            }
+            Err(e) => {
+                self.status.set_text(&e.to_string());
+                return;
+            }
+        };
+        let Some(value) = file
+            .path()
+            .and_then(|p| p.into_os_string().into_string().ok())
+        else {
+            self.status
+                .set_text("Bitte eine lokale Schlüsseldatei mit gültigem UTF-8-Pfad wählen.");
+            return;
+        };
+        match resolve_identity(&value) {
+            Ok(path) if path.is_file() => {
+                self.identity.set_text(&value);
+                self.status.set_text(
+                    "Schlüssel ausgewählt. Im Profil wird nur der Dateipfad gespeichert.",
+                );
+            }
+            Ok(_) => self.status.set_text("Bitte eine lokale Datei wählen."),
+            Err(e) => self.status.set_text(&e),
+        }
     }
 
     fn change(&self, action: Action) -> Result<(), String> {
@@ -147,6 +204,22 @@ pub fn show(parent: &gtk::ApplicationWindow, done: impl Fn() + 'static) -> Resul
     body.append(&label("Anmeldung", "caption"));
     let auth = gtk::DropDown::from_strings(&["SSH-Schlüssel / Agent", "Passwort im KDE-Dialog"]);
     body.append(&auth);
+    let key_box = gtk::Box::new(Vertical, 5);
+    key_box.append(&label("Privater SSH-Schlüssel (optional)", "caption"));
+    let key_row = gtk::Box::new(Horizontal, 6);
+    let identity = gtk::Entry::builder()
+        .hexpand(true)
+        .placeholder_text("Automatisch über OpenSSH / Agent")
+        .build();
+    identity.set_secondary_icon_name(Some("edit-clear-symbolic"));
+    identity.set_secondary_icon_tooltip_text(Some("Auswahl aufheben"));
+    identity.connect_icon_press(|e, _| e.set_text(""));
+    let browse = gtk::Button::with_label("Durchsuchen …");
+    key_row.append(&identity);
+    key_row.append(&browse);
+    key_box.append(&key_row);
+    body.append(&key_box);
+    auth.connect_selected_notify(move |a| key_box.set_visible(a.selected() == 0));
     let folder = entry(&body, "SFTP-Ordner", "/uploads");
     let base = entry(
         &body,
@@ -156,7 +229,7 @@ pub fn show(parent: &gtk::ApplicationWindow, done: impl Fn() + 'static) -> Resul
     let quick = gtk::CheckButton::with_label("Nach der Aufnahme sofort hochladen");
     body.append(&quick);
     body.append(&label("Bei Sofort-Upload geht das unveränderte Bild direkt an den Server. Zum Zensieren vorher ausschalten.","hint"));
-    let test = gtk::Button::with_label("Verbindung testen");
+    let test = gtk::Button::with_label("Schreibtest starten");
     let remove = gtk::Button::with_label("Dienst entfernen");
     let tools = gtk::Box::new(Horizontal, 8);
     tools.append(&test);
@@ -164,6 +237,7 @@ pub fn show(parent: &gtk::ApplicationWindow, done: impl Fn() + 'static) -> Resul
     body.append(&tools);
     let status = label("", "hint");
     status.set_max_width_chars(54);
+    status.set_selectable(true);
     status.set_valign(Align::Start);
     body.append(&status);
     let actions = gtk::Box::new(Horizontal, 8);
@@ -182,12 +256,43 @@ pub fn show(parent: &gtk::ApplicationWindow, done: impl Fn() + 'static) -> Resul
         folder,
         base,
         auth,
+        identity,
         quick,
         remove,
         status,
         profiles,
     });
+    for e in [
+        &form.server,
+        &form.port,
+        &form.identity,
+        &form.folder,
+        &form.base,
+    ] {
+        let weak = Rc::downgrade(&form);
+        e.connect_changed(move |_| {
+            if let Some(f) = weak.upgrade() {
+                f.status
+                    .set_text("Eingaben geändert. Bitte den Schreibtest erneut starten.");
+            }
+        });
+    }
+    let weak = Rc::downgrade(&form);
+    form.auth.connect_selected_notify(move |_| {
+        if let Some(f) = weak.upgrade() {
+            f.status
+                .set_text("Anmeldung geändert. Bitte den Schreibtest erneut starten.");
+        }
+    });
     form.select();
+    let weak = Rc::downgrade(&form);
+    browse.connect_clicked(move |_| {
+        if let Some(f) = weak.upgrade() {
+            glib::spawn_future_local(async move {
+                f.choose_identity().await;
+            });
+        }
+    });
     let weak = Rc::downgrade(&form);
     form.list.connect_selected_notify(move |_| {
         if let Some(f) = weak.upgrade() {
@@ -209,7 +314,9 @@ pub fn show(parent: &gtk::ApplicationWindow, done: impl Fn() + 'static) -> Resul
         });
     }
     let weak = Rc::downgrade(&form);
-    test.connect_clicked(move |button| {
+    let weak_body = body.downgrade();
+    test.connect_clicked(move |_| {
+        let Some(body) = weak_body.upgrade() else { return };
         let Some(f) = weak.upgrade() else { return };
         let cfg = match f.read() {
             Ok(v) => v,
@@ -218,20 +325,20 @@ pub fn show(parent: &gtk::ApplicationWindow, done: impl Fn() + 'static) -> Resul
                 return;
             }
         };
-        f.status.set_text("Prüfe Anmeldung und Zielordner …");
-        button.set_sensitive(false);
-        let b = button.clone();
+        f.status.set_text("Prüfe Anmeldung und Dateiübertragung …");
+        body.set_sensitive(false);
+
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || transfer::test_connection(&cfg)).await;
             let msg = match result {
                 Ok(Ok(())) => {
-                    "Ordner erreichbar. Schreibzugriff und HTTPS wurden nicht geprüft.".to_owned()
+                    "Schreibtest bestanden. Umbenennen, Lesen und Löschen erfolgreich. HTTPS wurde nicht geprüft.".to_owned()
                 }
                 Ok(Err(e)) => e,
                 Err(_) => "Test abgebrochen.".into(),
             };
             f.status.set_text(&msg);
-            b.set_sensitive(true);
+            body.set_sensitive(true);
         });
     });
     let keep = std::cell::RefCell::new(Some(form));

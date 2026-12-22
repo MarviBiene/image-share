@@ -96,23 +96,21 @@ fn describe_failure(stderr: &[u8]) -> String {
     "SFTP fehlgeschlagen. Server, Verbindung und Zielordner prüfen.".into()
 }
 
-fn run(mut command: Command, batch: &str) -> Result<(), String> {
+fn run(mut command: Command, batch: &str) -> Result<std::process::Output, String> {
     let mut child = command
         .env("LC_ALL", "C")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("SFTP konnte nicht starten. {e}"))?;
     let write = child.stdin.take().unwrap().write_all(batch.as_bytes());
     let result = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !result.status.success() {
-        return Err(describe_failure(&result.stderr));
-    }
-    write.map_err(|e| e.to_string())
+    write.map_err(|e| e.to_string())?;
+    Ok(result)
 }
 
-fn client(cfg: &Settings) -> Command {
+fn client(cfg: &Settings) -> Result<Command, String> {
     let mut cmd = Command::new("/usr/bin/sftp");
     // OpenSSH keeps the first value. Pass BatchMode before -b, which also sets it.
     if cfg.password {
@@ -125,6 +123,20 @@ fn client(cfg: &Settings) -> Command {
                 "-oNumberOfPasswordPrompts=1",
                 "-oControlPath=none",
             ]);
+    } else if let Some(key) = cfg.identity_file()? {
+        // Use OpenSSH's own prompt for an encrypted key. No account password
+        // fallback or reuse of a session established with a different key.
+        cmd.env("SSH_ASKPASS", "/usr/bin/ksshaskpass")
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .args([
+                "-oBatchMode=no",
+                "-oPreferredAuthentications=publickey",
+                "-oPubkeyAuthentication=yes",
+                "-oIdentitiesOnly=yes",
+                "-oControlPath=none",
+                "-i",
+            ])
+            .arg(key);
     } else {
         cmd.arg("-oBatchMode=yes");
     }
@@ -141,34 +153,101 @@ fn client(cfg: &Settings) -> Command {
         "-",
         &cfg.destination,
     ]);
-    cmd
+    Ok(cmd)
 }
 
-fn batch(cfg: &Settings, shot: Option<&Shot>, cmd: Command) -> Result<Option<String>, String> {
+fn transfer_commands(
+    cfg: &Settings,
+    shot: &Shot,
+    name: &str,
+    probe: bool,
+) -> Result<String, String> {
     cfg.validate()?;
-    let mut input = format!("@cd \"{}\"\n", cfg.directory);
-    let link = if let Some(shot) = shot {
-        // Only the owner can traverse the directory. The web server may need read access
-        // to the uploaded file. The remote umask still applies.
-        fs::set_permissions(&shot.path, fs::Permissions::from_mode(0o644))
-            .map_err(|e| e.to_string())?;
-        let name = format!("{}.png", random_id()?);
-        input.push_str(&format!(
-            "@put \"{}\" .{name}.part\n@rename .{name}.part {name}\n",
-            shot.path.display()
-        ));
-        Some(cfg.link(&name))
-    } else {
-        None
-    };
-    run(cmd, &input)?;
-    Ok(link)
+    // The local parent directory is private. The remote umask still applies.
+    fs::set_permissions(&shot.path, fs::Permissions::from_mode(0o644))
+        .map_err(|e| e.to_string())?;
+    let prefix = if probe { "-" } else { "" };
+    Ok(format!(
+        "@cd \"{}\"\n{prefix}put \"{}\" .{name}.part\n{prefix}rename .{name}.part {name}\n",
+        cfg.directory,
+        shot.path.display()
+    ))
 }
+
+fn send(cfg: &Settings, shot: &Shot, cmd: Command) -> Result<String, String> {
+    let name = format!("{}.png", random_id()?);
+    let input = transfer_commands(cfg, shot, &name, false)?;
+    let result = run(cmd, &input)?;
+    if !result.status.success() {
+        return Err(describe_failure(&result.stderr));
+    }
+    Ok(cfg.link(&name))
+}
+
+// One SFTP session, including cleanup. Only the probe's two randomly generated
+// names are ever removed. There is no dependency on shell access to the server.
+fn probe(cfg: &Settings, cmd: Command) -> Result<(), String> {
+    let token = random_id()?;
+    let name = format!("image-share-test-{token}.png");
+    let surface =
+        cairo::ImageSurface::create(cairo::Format::Rgb24, 2, 2).map_err(|e| e.to_string())?;
+    let context = cairo::Context::new(&surface).map_err(|e| e.to_string())?;
+    let rgb = u32::from_str_radix(&token[..6], 16).map_err(|e| e.to_string())?;
+    context.set_source_rgb(
+        (rgb >> 16) as f64 / 255.,
+        ((rgb >> 8) & 255) as f64 / 255.,
+        (rgb & 255) as f64 / 255.,
+    );
+    context.paint().map_err(|e| e.to_string())?;
+    let mut png = Vec::new();
+    surface.write_to_png(&mut png).map_err(|e| e.to_string())?;
+    let source = Shot::from_png(&png)?;
+    let copy = Shot::new()?;
+    // Keep 'cd' mandatory. Continue on other errors to remove partial files.
+    // The final rm is mandatory. A successful rename leaves no .part to remove.
+    let mut input = transfer_commands(cfg, &source, &name, true)?;
+    input.push_str(&format!(
+        "-get {name} \"{}\"\n-rm .{name}.part\nrm {name}\n",
+        copy.path.display()
+    ));
+    let output = run(cmd, &input)?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let matches = fs::read(&copy.path).is_ok_and(|bytes| bytes == png);
+    let write_error = stderr
+        .lines()
+        .any(|line| line.starts_with("dest open ") || line.starts_with("write remote "));
+    if !output.status.success() {
+        if !stdout.contains("-put ") {
+            return Err(describe_failure(&output.stderr));
+        }
+        let step = if matches {
+            "Löschen"
+        } else if write_error {
+            "Schreiben"
+        } else if stderr.contains("remote rename") {
+            "Umbenennen"
+        } else {
+            "Dateiübertragung oder Löschen"
+        };
+        return Err(format!("{step} fehlgeschlagen. Prüfe die Rechte und mögliche Testreste im Zielordner ({name} oder .{name}.part)."));
+    }
+    // The final rm can succeed even if the server created a zero-byte file
+    // and refused the actual write. Check both the diagnostics and the bytes.
+    if write_error {
+        return Err("Schreiben fehlgeschlagen. Testdatei gelöscht. Bitte Schreibrechte und freien Speicher prüfen.".into());
+    }
+    if !matches {
+        return Err("Zurücklesen oder Inhaltsvergleich fehlgeschlagen. Testdatei gelöscht. Lese- und Schreibrechte prüfen.".into());
+    }
+    Ok(())
+}
+
 pub fn test_connection(cfg: &Settings) -> Result<(), String> {
-    batch(cfg, None, client(cfg)).map(|_| ())
+    probe(cfg, client(cfg)?)
 }
 pub fn upload(cfg: &Settings, shot: &Shot) -> Result<String, String> {
-    batch(cfg, Some(shot), client(cfg))?.ok_or_else(|| "Keine Aufnahme verfügbar.".into())
+    send(cfg, shot, client(cfg)?)
 }
 
 #[cfg(test)]
@@ -191,7 +270,8 @@ mod tests {
             password: true,
             port: Some(2222),
             ..Default::default()
-        });
+        })
+        .unwrap();
         let args = cmd
             .get_args()
             .map(|s| s.to_str().unwrap())
@@ -204,14 +284,86 @@ mod tests {
             && value == Some(std::ffi::OsStr::new("/usr/bin/ksshaskpass"))));
     }
     #[test]
+    fn explicit_identity_keeps_path_as_one_argument() {
+        let dir = Shot::new().unwrap();
+        let file = dir.path.with_file_name("Mein Schlüssel");
+        fs::write(&file, b"placeholder").unwrap();
+        let mut cfg = Settings {
+            identity: file.to_string_lossy().to_string(),
+            ..Settings::default()
+        };
+        let cmd = client(&cfg).unwrap();
+        let args = cmd
+            .get_args()
+            .map(|s| s.to_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(args.windows(2).any(|s| s == ["-i", cfg.identity.as_str()]));
+        for opt in [
+            "-oIdentitiesOnly=yes",
+            "-oStrictHostKeyChecking=yes",
+            "-oPreferredAuthentications=publickey",
+            "-oControlPath=none",
+        ] {
+            assert!(args.contains(&opt));
+        }
+        cfg.password = true;
+        assert!(!client(&cfg).unwrap().get_args().any(|a| a == "-i"));
+        fs::remove_file(file).unwrap();
+        cfg.password = false;
+        assert!(client(&cfg).is_err());
+    }
+    #[test]
     fn strict_ssh() {
         let args = client(&Settings::default())
+            .unwrap()
             .get_args()
             .map(|s| s.to_str().unwrap().to_owned())
             .collect::<Vec<_>>();
         assert!(args.contains(&"-oStrictHostKeyChecking=yes".to_owned()));
         assert!(args.contains(&"-oBatchMode=yes".to_owned()));
     }
+    #[test]
+    #[ignore = "requires Debian openssh-sftp-server"]
+    fn probe_reports_denied_operations_and_preserves_existing_files() {
+        let dir = Shot::new().unwrap();
+        let remote = dir.path.parent().unwrap();
+        fs::write(&dir.path, b"existing").unwrap();
+        let cfg = Settings {
+            destination: "localhost".into(),
+            directory: remote.display().to_string(),
+            base: "https://img.example.org".into(),
+            ..Default::default()
+        };
+        for (denied, expected) in [
+            ("open", "Schreiben"),
+            ("write", "Schreiben"),
+            ("rename,posix-rename", "Umbenennen"),
+            ("read", "Zurücklesen"),
+            ("remove", "Löschen"),
+        ] {
+            let mut cmd = Command::new("/usr/bin/sftp");
+            cmd.arg("-D")
+                .arg(format!("/usr/lib/openssh/sftp-server -P {denied}"))
+                .args(["-b", "-", "localhost"]);
+            let message = probe(&cfg, cmd).unwrap_err();
+            assert!(message.contains(expected), "{denied}: {message}");
+            assert_eq!(fs::read(&dir.path).unwrap(), b"existing");
+            let leftovers = fs::read_dir(remote)
+                .unwrap()
+                .map(|f| f.unwrap().path())
+                .filter(|p| p != &dir.path)
+                .collect::<Vec<_>>();
+            if denied == "remove" {
+                assert_eq!(leftovers.len(), 1);
+                let name = leftovers[0].file_name().unwrap().to_str().unwrap();
+                assert!(name.starts_with("image-share-test-") && message.contains(name));
+                fs::remove_file(&leftovers[0]).unwrap();
+            } else {
+                assert!(leftovers.is_empty(), "{denied}: {leftovers:?}");
+            }
+        }
+    }
+
     #[test]
     #[ignore = "requires Debian openssh-sftp-server"]
     fn local_sftp() {
@@ -242,9 +394,9 @@ mod tests {
             base: "https://img.example.org/i".into(),
             ..Default::default()
         };
-        assert_eq!(batch(&cfg, None, direct()).unwrap(), None);
+        probe(&cfg, direct()).unwrap();
         assert_eq!(fs::read_dir(&remote).unwrap().count(), 0);
-        let url = batch(&cfg, Some(&edited), direct()).unwrap().unwrap();
+        let url = send(&cfg, &edited, direct()).unwrap();
         let name = url.strip_prefix("https://img.example.org/i/").unwrap();
         assert_eq!(name.strip_suffix(".png").unwrap().len(), 32);
         let received = fs::read(remote.join(name)).unwrap();
@@ -265,6 +417,6 @@ mod tests {
         assert_eq!(fs::read_dir(&remote).unwrap().count(), 1);
         fs::remove_file(remote.join(name)).unwrap();
         fs::remove_dir(remote).unwrap();
-        assert!(batch(&cfg, Some(&shot), direct()).is_err());
+        assert!(send(&cfg, &shot, direct()).is_err());
     }
 }
