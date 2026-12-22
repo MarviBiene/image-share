@@ -181,7 +181,7 @@ fn send(cfg: &Settings, shot: &Shot, cmd: Command) -> Result<String, String> {
     if !result.status.success() {
         return Err(describe_failure(&result.stderr));
     }
-    Ok(cfg.link(&name))
+    Ok(name)
 }
 
 // One SFTP session, including cleanup. Only the probe's two randomly generated
@@ -248,6 +248,35 @@ pub fn test_connection(cfg: &Settings) -> Result<(), String> {
 }
 pub fn upload(cfg: &Settings, shot: &Shot) -> Result<String, String> {
     send(cfg, shot, client(cfg)?)
+}
+
+pub fn valid_name(name: &str) -> bool {
+    name.strip_suffix(".png").is_some_and(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+pub fn remove(cfg: &Settings, name: &str) -> Result<(), String> {
+    remove_with(cfg, name, client(cfg)?)
+}
+
+fn remove_with(cfg: &Settings, name: &str, cmd: Command) -> Result<(), String> {
+    cfg.validate()?;
+    if !valid_name(name) {
+        return Err("Ungültiger Image-Share-Dateiname.".into());
+    }
+    // Both steps are mandatory. Never run rm if the directory change failed.
+    let result = run(cmd, &format!("@cd \"{}\"\nrm {name}\n", cfg.directory))?;
+    if result.status.success() {
+        return Ok(());
+    }
+    if String::from_utf8_lossy(&result.stderr).contains("No such file") {
+        return Err("Datei oder Ordner auf dem Server nicht gefunden.".into());
+    }
+    Err(describe_failure(&result.stderr))
 }
 
 #[cfg(test)]
@@ -396,7 +425,7 @@ mod tests {
         };
         probe(&cfg, direct()).unwrap();
         assert_eq!(fs::read_dir(&remote).unwrap().count(), 0);
-        let url = send(&cfg, &edited, direct()).unwrap();
+        let url = cfg.link(&send(&cfg, &edited, direct()).unwrap());
         let name = url.strip_prefix("https://img.example.org/i/").unwrap();
         assert_eq!(name.strip_suffix(".png").unwrap().len(), 32);
         let received = fs::read(remote.join(name)).unwrap();
@@ -415,7 +444,24 @@ mod tests {
             })
             .unwrap();
         assert_eq!(fs::read_dir(&remote).unwrap().count(), 1);
-        fs::remove_file(remote.join(name)).unwrap();
+        let other = remote.join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+        fs::write(&other, b"keep").unwrap();
+        let mut denied = Command::new("/usr/bin/sftp");
+        denied.args([
+            "-D",
+            "/usr/lib/openssh/sftp-server -P remove",
+            "-b",
+            "-",
+            "localhost",
+        ]);
+        assert!(remove_with(&cfg, name, denied).is_err());
+        assert_eq!(fs::read(remote.join(name)).unwrap(), png);
+        assert!(remove_with(&cfg, "*.png", direct()).is_err());
+        remove_with(&cfg, name, direct()).unwrap();
+        assert!(!remote.join(name).exists());
+        assert!(remove_with(&cfg, name, direct()).is_err());
+        assert_eq!(fs::read(&other).unwrap(), b"keep");
+        fs::remove_file(other).unwrap();
         fs::remove_dir(remote).unwrap();
         assert!(send(&cfg, &shot, direct()).is_err());
     }

@@ -30,7 +30,7 @@ pub fn history() -> Vec<PathBuf> {
     files
 }
 
-fn persist(path: &Path, bytes: &[u8], replace: bool) -> Result<(), String> {
+pub(crate) fn persist(path: &Path, bytes: &[u8], replace: bool) -> Result<(), String> {
     let parent = path.parent().ok_or("Ungültiger Speicherort")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let tmp = parent.join(format!(".image-share-{}.tmp", glib::uuid_string_random()));

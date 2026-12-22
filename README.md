@@ -2,7 +2,7 @@
 
 Sharing Images made easy
 
-**0.4.0 · Testversion für Debian 13 und KDE Plasma 6**
+**0.5.0 · Testversion für Debian 13 und KDE Plasma 6**
 
 Image Share speichert Bildschirmfotos lokal, lässt dich direkt darauf zeichnen und kann die fertigen Bilder per SFTP teilen. Du kannst direkt starten, auch ohne Server. Die Rust-App verwendet GTK 4, Cairo, KDE Spectacle und OpenSSH.
 
@@ -11,10 +11,10 @@ Image Share speichert Bildschirmfotos lokal, lässt dich direkt darauf zeichnen 
 Öffne das Terminal im Ordner mit dem Debian-Paket und führe den folgenden Befehl aus. APT installiert auch die benötigten Systemkomponenten.
 
 ```sh
-sudo apt install ./image-share_0.4.0_amd64.deb
+sudo apt install ./image-share_0.5.0_amd64.deb
 ```
 
-Starte **Image Share** im Anwendungsmenü. Die Installation aktualisiert auch die Versionen 0.1.0 bis 0.3.0. Wenn das Programm noch offen ist, schließe es vor dem Update. Beim Laden der alten Einstellungen bleiben Server und Sofort-Upload erhalten. Überprüfe diese Option vor der ersten Aufnahme.
+Starte **Image Share** im Anwendungsmenü. Die Installation aktualisiert auch die Versionen 0.1.0 bis 0.4.0. Wenn das Programm noch offen ist, schließe es vor dem Update. Beim Laden der alten Einstellungen bleiben Server und Sofort-Upload erhalten. Überprüfe diese Option vor der ersten Aufnahme.
 
 ## Aufnehmen und bearbeiten
 
@@ -32,6 +32,20 @@ Starte **Image Share** im Anwendungsmenü. Die Installation aktualisiert auch di
 | Strg+S | Änderungen lokal speichern |
 
 **Vor dem Teilen vertraulicher Inhalte** solltest du den Sofort-Upload ausschalten und die Abdeckung kontrollieren. Beim Speichern werden die markierten Pixel ersetzt. Die hochgeladene PNG-Datei enthält keine rückgängig zu machenden Ebenen. Die ursprüngliche Aufnahme liegt bis zum Speichern unzensiert im lokalen Ordner. Sicherungen, Synchronisierung und bereits hochgeladene Dateien können frühere Fassungen enthalten. Eine nachträgliche Bearbeitung verändert keinen früheren Upload.
+
+## Bilder löschen
+
+Öffne **Verlauf** und klicke neben dem Bild auf das Papierkorb-Symbol. Im Dialog **Welche Kopien löschen?** wählst du die gewünschte Kombination und bestätigst mit **Auswahl löschen**.
+
+- **Nur auf dem Server** – Wähle die Serverkopie. Dein lokales Bild bleibt erhalten. Bei mehreren Uploads derselben Aufnahme kannst du die Kopien anhand von Datum, Ziel und Link einzeln auswählen.
+- **Nur lokal** – Wähle ausschließlich die lokale Datei. Sie kommt in den Papierkorb. Die gespeicherten Uploads bleiben im Verlauf, auch wenn du die lokale Datei außerhalb der App entfernt hast.
+- **Beide** – Markiere die lokale Datei und alle gewünschten Serverkopien. Image Share löscht die Serverkopien per SFTP zuerst. Erst nach allen Bestätigungen verschiebt es das lokale Bild in den Papierkorb. Wenn ein Schritt fehlschlägt, bleiben bereits gelöschte Serverkopien gelöscht. Die App meldet den Fehler. Bei fehlendem Papierkorb bleibt die Datei vor Ort.
+
+**Ältere Uploads bis 0.4.0** lassen sich mit **Verlauf → Per Link löschen …** entfernen. Aktiviere den ursprünglichen SFTP-Dienst und füge den vollständigen Freigabelink ein. Prüfe vor dem Bestätigen Server, Ordner und Link. Der Link muss zur HTTPS-Basis des aktiven Dienstes passen und einen von Image Share erzeugten PNG-Namen mit 32 kleinen Hexadezimalzeichen enthalten. Die App ruft den Link nicht auf. Ältere Versionen haben keine Zuordnung gespeichert. Die lokale Datei entfernst du in diesem Fall separat.
+
+Serverkopien werden **endgültig** gelöscht. Das SFTP-Konto benötigt Löschrechte. Die App entfernt die Datei unter dem angezeigten Namen im angegebenen Ordner. Ein zwischenzeitlich ausgetauschter Dateiinhalt wird nicht geprüft. Bereits gespeicherte Bilder, Backups, Caches und Einträge in der Zwischenablage können erhalten bleiben.
+
+Für neue Uploads speichert die App pro Kopie einen Eintrag unter `$XDG_DATA_HOME/image-share/uploads/`, normalerweise `~/.local/share/image-share/uploads/`. Er enthält lokalen Pfad, Uploadzeit, SFTP-Ziel, öffentliche Basisadresse und zufälligen Dateinamen. Daraus lässt sich der Freigabelink ablesen. Einträge enthalten weder Passwörter noch Schlüsselmaterial. Die Liste zeigt bekannte Uploads und fragt den Server beim Öffnen nicht ab. Fehlt das ursprüngliche Profil, richte es mit demselben Benutzer und Server, Port, Ordner und derselben HTTPS-Adresse erneut ein. Bei SSH-Aliasen prüfe, ob sie weiterhin zum ursprünglichen Ziel führen.
 
 ## Optional einen Upload-Dienst hinzufügen
 

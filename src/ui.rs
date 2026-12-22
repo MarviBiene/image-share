@@ -1,5 +1,7 @@
+mod deletion;
 use crate::{
     config::Profiles,
+    copies,
     editor::{self, Document, Tool},
     preferences,
     transfer::{self, Shot},
@@ -12,7 +14,6 @@ use gtk::{
 };
 use std::{
     cell::{Cell, RefCell},
-    path::PathBuf,
     rc::Rc,
     time::Duration,
 };
@@ -129,7 +130,14 @@ impl Ui {
         content.set_hexpand(true);
         let stack = gtk::Stack::builder().vexpand(true).build();
         let home = gtk::Box::new(Vertical, 12);
-        home.append(&label("Aufnahmen", "title"));
+        let header = gtk::Box::new(Horizontal, 10);
+        let title = label("Aufnahmen", "title");
+        title.set_hexpand(true);
+        header.append(&title);
+        let by_link = gtk::Button::with_label("Per Link löschen …");
+        by_link.set_tooltip_text(Some("Ältere Serverkopie über den Freigabelink entfernen"));
+        header.append(&by_link);
+        home.append(&header);
         let path = label(&editor::folder().display().to_string(), "hint");
         path.set_selectable(true);
         path.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
@@ -256,6 +264,7 @@ impl Ui {
         }
         listen(&region, &ui, |u| u.start(false, false));
         listen(&full, &ui, |u| u.start(false, true));
+        listen(&by_link, &ui, |u| u.by_link());
         listen(&recent, &ui, |u| u.leave(|u| u.gallery()));
         listen(&folder, &ui, |u| {
             let path = editor::folder();
@@ -504,7 +513,7 @@ impl Ui {
         while let Some(w) = self.history.first_child() {
             self.history.remove(&w);
         }
-        let paths = editor::history();
+        let (paths, incomplete) = copies::history();
         if paths.is_empty() {
             let welcome = gtk::Box::new(Vertical, 12);
             welcome.set_valign(Align::Center);
@@ -526,32 +535,43 @@ impl Ui {
             listen(&b, self, |u| u.start(false, false));
             welcome.append(&b);
             self.history.append(&welcome);
+            self.status.set_text("Keine Aufnahmen im Verlauf.");
         } else {
             self.status
                 .set_text("Wähle eine Aufnahme zum Bearbeiten oder Hochladen.");
             self.page(Rc::new(paths), 0);
         }
+        if incomplete {
+            self.status.set_text("Einige Upload-Einträge konnten nicht gelesen werden. Der Verlauf ist unvollständig.");
+        }
     }
-    fn page(self: &Handle, paths: Rc<Vec<PathBuf>>, offset: usize) {
+    fn page(self: &Handle, paths: Rc<copies::History>, offset: usize) {
         const PAGE: usize = 12;
-        for path in paths.iter().skip(offset).take(PAGE) {
+        for (path, entry) in paths.iter().skip(offset).take(PAGE) {
             let row = gtk::Box::new(Horizontal, 15);
-            let thumb = gtk::Picture::new();
-            thumb.set_size_request(114, 66);
-            thumb.set_content_fit(gtk::ContentFit::Contain);
-            thumb.add_css_class("thumbnail");
-            row.append(&thumb);
-            let file = path.clone();
-            let picture = thumb.downgrade();
-            glib::idle_add_local_once(move || {
-                if let Some(pic) = picture.upgrade() {
-                    if let Ok(p) =
-                        gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&file, 228, 132, true)
-                    {
-                        pic.set_paintable(Some(&gdk::Texture::for_pixbuf(&p)));
+            if entry.local.is_some() {
+                let thumb = gtk::Picture::new();
+                thumb.set_size_request(114, 66);
+                thumb.set_content_fit(gtk::ContentFit::Contain);
+                thumb.add_css_class("thumbnail");
+                row.append(&thumb);
+                let file = path.clone();
+                let picture = thumb.downgrade();
+                glib::idle_add_local_once(move || {
+                    if let Some(pic) = picture.upgrade() {
+                        if let Ok(p) =
+                            gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&file, 228, 132, true)
+                        {
+                            pic.set_paintable(Some(&gdk::Texture::for_pixbuf(&p)));
+                        }
                     }
-                }
-            });
+                });
+            } else {
+                let cloud = gtk::Image::from_icon_name("folder-remote-symbolic");
+                cloud.set_pixel_size(32);
+                cloud.set_size_request(114, 66);
+                row.append(&cloud);
+            }
             let desc = gtk::Box::new(Vertical, 4);
             desc.set_hexpand(true);
             desc.set_valign(Align::Center);
@@ -563,23 +583,43 @@ impl Ui {
                 &format!("{date}    {}", time.replace('-', ":")),
                 "caption",
             ));
-            desc.append(&label(
-                &format!(
+            let mut info = if entry.local.is_some() {
+                format!(
                     "PNG   ·   {} KiB",
                     path.metadata().map_or(0, |m| m.len().div_ceil(1024))
-                ),
-                "hint",
-            ));
+                )
+            } else {
+                "Lokal nicht vorhanden".into()
+            };
+            match entry.remotes.len() {
+                0 => {}
+                1 => info.push_str("   ·   1 Upload"),
+                n => info.push_str(&format!("   ·   {n} Uploads")),
+            }
+            desc.append(&label(&info, "hint"));
             row.append(&desc);
-            row.append(&gtk::Image::from_icon_name("go-next-symbolic"));
-            let b = gtk::Button::builder().child(&row).build();
-            b.add_css_class("item");
-            let path = path.clone();
-            listen(&b, self, move |u| match Document::open(path.clone()) {
-                Ok(doc) => u.edit(doc),
-                Err(e) => u.status.set_text(&e),
-            });
-            self.history.append(&b);
+            let line = gtk::Box::new(Horizontal, 8);
+            if entry.local.is_some() {
+                row.append(&gtk::Image::from_icon_name("go-next-symbolic"));
+                let b = gtk::Button::builder().child(&row).hexpand(true).build();
+                b.add_css_class("item");
+                let path = path.clone();
+                listen(&b, self, move |u| match Document::open(path.clone()) {
+                    Ok(doc) => u.edit(doc),
+                    Err(e) => u.status.set_text(&e),
+                });
+                line.append(&b);
+            } else {
+                row.set_hexpand(true);
+                line.append(&row);
+            }
+            let trash = gtk::Button::from_icon_name("user-trash-symbolic");
+            trash.set_tooltip_text(Some("Kopien zum Löschen auswählen …"));
+            trash.set_valign(Align::Center);
+            let item = entry.clone();
+            listen(&trash, self, move |u| u.choose_copies(&item));
+            line.append(&trash);
+            self.history.append(&line);
         }
         if paths.len() > offset + PAGE {
             let more = gtk::Button::with_label("Weitere Aufnahmen");
@@ -675,9 +715,13 @@ impl Ui {
 
     fn upload(self: &Handle, cfg: crate::config::Settings, background: bool) {
         // Use the rendered bytes directly, never reopen the original file for transfer.
-        let result = self.doc.borrow_mut().as_mut().map(Document::save);
-        let bytes = match result {
-            Some(Ok(png)) => png,
+        let result = self
+            .doc
+            .borrow_mut()
+            .as_mut()
+            .map(|d| d.save().map(|png| (d.path.clone(), png)));
+        let (local, bytes) = match result {
+            Some(Ok(pair)) => pair,
             Some(Err(e)) => {
                 self.show();
                 self.status.set_text(&e);
@@ -693,15 +737,24 @@ impl Ui {
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || {
                 let shot = Shot::from_png(&bytes)?;
-                transfer::upload(&cfg, &shot)
+                let name = transfer::upload(&cfg, &shot)?;
+                let saved = copies::remember(&local, &cfg, &name);
+                Ok::<_, String>((cfg.link(&name), saved))
             })
             .await
             .unwrap_or_else(|_| Err("Upload abgebrochen.".into()));
             match result {
-                Ok(url) => {
+                Ok((url, saved)) => {
                     u.link.set_text(&url);
                     u.link.set_visible(true);
-                    if klipper(&url).await {
+                    let copied = klipper(&url).await;
+                    if let Err(e) = saved {
+                        u.win.present();
+                        if !copied {
+                            u.win.clipboard().set_text(&url);
+                        }
+                        u.status.set_text(&format!("Hochgeladen, aber der Verlauf konnte nicht gespeichert werden. Link zum Löschen aufbewahren. {e}"));
+                    } else if copied {
                         u.status
                             .set_text("Hochgeladen. Der Link ist in der Zwischenablage.");
                         if background {

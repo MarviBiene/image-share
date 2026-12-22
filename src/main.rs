@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod autostart;
 mod config;
+mod copies;
 mod editor;
 mod preferences;
 mod services;
