@@ -2,7 +2,7 @@
 
 Sharing Images made easy
 
-**0.3.0 · Testversion für Debian 13 und KDE Plasma 6**
+**0.4.0 · Testversion für Debian 13 und KDE Plasma 6**
 
 Image Share speichert Bildschirmfotos lokal, lässt dich direkt darauf zeichnen und kann die fertigen Bilder per SFTP teilen. Du kannst direkt starten, auch ohne Server. Die Rust-App verwendet GTK 4, Cairo, KDE Spectacle und OpenSSH.
 
@@ -11,10 +11,10 @@ Image Share speichert Bildschirmfotos lokal, lässt dich direkt darauf zeichnen 
 Öffne das Terminal im Ordner mit dem Debian-Paket und führe den folgenden Befehl aus. APT installiert auch die benötigten Systemkomponenten.
 
 ```sh
-sudo apt install ./image-share_0.3.0_amd64.deb
+sudo apt install ./image-share_0.4.0_amd64.deb
 ```
 
-Starte **Image Share** im Anwendungsmenü. Die Installation aktualisiert auch die Versionen 0.1.0 und 0.2.0. Wenn das Programm noch offen ist, schließe es vor dem Update. Beim Laden der alten Einstellungen bleiben Server und Sofort-Upload erhalten. Überprüfe diese Option vor der ersten Aufnahme.
+Starte **Image Share** im Anwendungsmenü. Die Installation aktualisiert auch die Versionen 0.1.0 bis 0.3.0. Wenn das Programm noch offen ist, schließe es vor dem Update. Beim Laden der alten Einstellungen bleiben Server und Sofort-Upload erhalten. Überprüfe diese Option vor der ersten Aufnahme.
 
 ## Aufnehmen und bearbeiten
 
@@ -38,7 +38,7 @@ Starte **Image Share** im Anwendungsmenü. Die Installation aktualisiert auch di
 Image Share unterstützt mehrere SFTP-Profile. Der Server muss einen beschreibbaren Ordner per HTTPS bereitstellen. Empfehlenswert sind ein eigenes Upload-Konto und ein Webverzeichnis ohne Verzeichnisauflistung oder Skriptausführung.
 
 1. Prüfe bei einem neuen Server den Hostschlüssel einmalig mit `sftp bilder@server.example.org`, bei abweichendem Port beispielsweise mit `sftp -P 2222 bilder@server.example.org`. Vergleiche den Fingerabdruck über einen unabhängigen Weg, bevor du ihn bestätigst. Unbekannte oder geänderte Schlüssel lehnt die App ab.
-2. Öffne **Einstellungen** und wähle in der Auswahlliste **SFTP-Dienst hinzufügen**. Die Werte unten sind Beispiele.
+2. Öffne **Einstellungen → Upload-Dienste** und wähle in der Auswahlliste **SFTP-Dienst hinzufügen**. Die Werte unten sind Beispiele.
 3. Klicke auf **Schreibtest starten**. Der Test verwendet die aktuellen Eingaben im Formular, auch vor dem Speichern.
 4. Wähle **Speichern und aktivieren**. Für einen Wechsel wähle das gewünschte Profil und aktiviere es. **Nur lokal speichern** deaktiviert den Upload und behält die gespeicherten Profile. **Dienst entfernen** entfernt das ausgewählte Profil aus der App. Die Bilder auf dem Server bleiben erhalten.
 
@@ -67,9 +67,32 @@ Der Test benötigt zusätzlich zum normalen Upload Lese- und Löschrechte. Bei e
 
 Bei neuen Profilen ist **Nach der Aufnahme sofort hochladen** ausgeschaltet. Schaltest du die Option ein, geht jede neue Aufnahme nach dem lokalen Speichern unbearbeitet an den Server. Bilder aus dem Verlauf werden nur auf ausdrücklichen Klick hochgeladen.
 
-## Tastenkürzel und Links
+## Autostart und Tastenkürzel
 
-Lege in KDE unter **Kurzbefehle** einen Befehl für `image-share --capture` an. Dafür kannst du eine freie Kombination wie **Strg + Umschalt + Druck** nutzen.
+Die Einstellungen haben links drei Seiten mit Symbolen. **Allgemein** enthält den Autostart und den Pfad zum Screenshot-Ordner. Unter **Tastenkürzel** legst du globale Kombinationen für Plasma fest. **Upload-Dienste** enthält deine SFTP-Profile und den Schreibtest.
+
+### Beim Anmelden starten
+
+Der Autostart ist zunächst aus. Unter **Allgemein** kannst du **Beim Anmelden starten** einschalten. **Im Hintergrund starten** lässt das Fenster verborgen. Wenn du lieber sofort die Übersicht siehst, schalte den zweiten Schalter aus. Beim Anmelden wird kein Bildschirmfoto aufgenommen. Die Schalter speichern Änderungen sofort für die nächste Anmeldung.
+
+Image Share verwaltet seinen eigenen Eintrag unter `$XDG_CONFIG_HOME/autostart/io.github.marvibiene.ImageShare.desktop`, normalerweise in `~/.config/autostart/`. Manuelle Einträge mit demselben Namen bleiben erhalten. Zum Beenden einer im Hintergrund gestarteten Instanz öffne Image Share und schließe das Hauptfenster.
+
+### Globale Kurzbefehle in Plasma 6
+
+1. Installiere das Debian-Paket und öffne **Einstellungen → Tastenkürzel**. Die App fragt die vorhandenen Zuordnungen in KDE ab. Sie belegt keine Taste automatisch.
+2. Klicke neben einer Aktion auf **Festlegen …** oder die aktuelle Kombination. Wähle **Tastenkombination aufnehmen** und drücke die gewünschten Tasten. Mit **Esc** kannst du die Aufnahme abbrechen. Alternativ wählst du die Zusatztasten und die Haupttaste in der Liste.
+3. Klicke auf **Übernehmen**. Bei einem Konflikt wähle eine andere Kombination oder ändere die bisherige Belegung in den KDE-Systemeinstellungen unter **Kurzbefehle**. Das kann etwa bei **Druck** für Spectacle nötig sein. Über **Neu laden** liest du die Zuordnungen erneut ein.
+4. Über das Löschsymbol neben der Aktion entfernst du ihre Zuordnung. Mehrere Kombinationen für dieselbe Aktion oder mehrteilige Kürzel verwaltest du in KDE.
+
+| Aktion | Befehl für die manuelle Einrichtung in KDE |
+| --- | --- |
+| Bereich aufnehmen | `image-share --capture` |
+| Vollbild aufnehmen | `image-share --fullscreen` |
+| Image Share öffnen | `image-share` |
+
+Plasma kann die Aktionen auch bei geschlossener App ausführen. Dafür kann der Autostart ausgeschaltet bleiben. Falls KDE nach einem Update noch alte Menüaktionen anzeigt, melde dich erneut an. Wenn du bereits einen eigenen Kurzbefehl für denselben Befehl angelegt hast, bleibt dieser separat bestehen.
+
+## Links und Zwischenablage
 
 Nach erfolgreichem Upload übergibt die App die HTTPS-Adresse an Klipper. Ist der Dienst nicht erreichbar, zeigt die App den Link zum Kopieren an. Die Adresse entsteht aus der eingestellten Basis und einem zufälligen PNG-Namen mit 128 Bit Zufall. Jeder mit dem öffentlichen Link kann das Bild öffnen. Auch Zwischenablageverlauf und Serverprotokolle können die URL enthalten.
 
@@ -92,7 +115,7 @@ cargo test --locked --release -- --include-ignored
 python3 packaging/deb.py
 ```
 
-Das Paket liegt danach unter `dist/`. Der lokale Integrationstest überträgt ein bearbeitetes PNG direkt an den OpenSSH-SFTP-Server und prüft das Ergebnis. Weitere Tests simulieren verweigerten Zugriff beim Schreiben, Umbenennen, Lesen und Entfernen. Dabei findet keine SSH-Anmeldung über das Netzwerk statt. Für den Desktop-Test unter KDE Plasma zusätzlich Bereich, Vollbild, Abbruch, Stift und Rechtecke, Passwortabfrage, Tastenkürzel sowie Einfügen des Links nach dem Schließen prüfen.
+Das Paket liegt danach unter `dist/`. Der lokale Integrationstest überträgt ein bearbeitetes PNG direkt an den OpenSSH-SFTP-Server und prüft das Ergebnis. Weitere Tests simulieren verweigerten Zugriff beim Schreiben, Umbenennen, Lesen und Entfernen. Dabei findet keine SSH-Anmeldung über das Netzwerk statt. Die Tests für globale Tastenkürzel simulieren die D-Bus-Antworten von KDE. Für den Desktop-Test unter KDE Plasma zusätzlich die Anmeldung mit und ohne Fenster, das Setzen und Entfernen von Kürzeln, die Auslösung bei geschlossener App, Bereich, Vollbild, Abbruch, Stift und Rechtecke, Passwortabfrage, Tastenkürzel sowie Einfügen des Links nach dem Schließen prüfen.
 
 ## Lizenz
 

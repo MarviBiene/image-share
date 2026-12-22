@@ -1,7 +1,7 @@
 use crate::{
     config::Profiles,
     editor::{self, Document, Tool},
-    services,
+    preferences,
     transfer::{self, Shot},
 };
 use gtk::{
@@ -36,6 +36,7 @@ pub struct Ui {
     doc: RefCell<Option<Document>>,
     busy: Cell<bool>,
     settings_open: Cell<bool>,
+    resident: Cell<bool>,
     tool: Cell<Tool>,
     color: gtk::DropDown,
     width: gtk::SpinButton,
@@ -231,6 +232,7 @@ impl Ui {
             doc: RefCell::new(None),
             busy: Cell::new(false),
             settings_open: Cell::new(false),
+            resident: Cell::new(false),
             tool: Cell::new(Tool::Pen),
             color,
             width,
@@ -268,7 +270,7 @@ impl Ui {
                 u.status.set_text(&e.to_string());
             }
         });
-        listen(&settings, &ui, Self::settings);
+        listen(&settings, &ui, |u| u.settings(false));
         listen(&ui.save, &ui, Self::save);
         listen(&ui.upload, &ui, |u| u.manual_upload());
         listen(&ui.undo, &ui, |u| u.modify(Document::undo));
@@ -455,26 +457,36 @@ impl Ui {
         self.active.set_text(&name);
         self.active.set_tooltip_text(Some(&name));
     }
-    fn settings(self: &Handle) {
+    fn settings(self: &Handle, uploads: bool) {
         if self.settings_open.replace(true) {
             return;
         }
         let weak = Rc::downgrade(self);
-        if let Err(e) = services::show(&self.win, move || {
+        preferences::show(&self.win, uploads, move || {
             if let Some(u) = weak.upgrade() {
                 u.settings_open.set(false);
                 u.refresh_profile();
             }
-        }) {
-            self.settings_open.set(false);
-            self.status.set_text(&e);
-        }
+        });
     }
     pub fn show(self: &Handle) {
         if self.doc.borrow().is_none() && !self.busy.get() {
             self.gallery();
         }
         self.win.present();
+    }
+    pub fn background(&self) {
+        // GtkApplication keeps the attached main window alive while hidden.
+        self.resident.set(true);
+    }
+    fn finish_hidden(&self) {
+        if self.resident.get() {
+            self.doc.replace(None);
+            self.link.set_text("");
+            self.link.set_visible(false);
+        } else {
+            self.quit();
+        }
     }
     fn quit(&self) {
         if let Some(app) = self.win.application() {
@@ -628,7 +640,7 @@ impl Ui {
                             }
                         }
                     }
-                    Ok(None) if background => u.quit(),
+                    Ok(None) if background => u.finish_hidden(),
                     Ok(None) => {
                         u.show();
                         u.status.set_text("Keine Aufnahme übernommen.");
@@ -648,7 +660,7 @@ impl Ui {
                 Some(s) => s.clone(),
                 _ => {
                     self.show();
-                    self.settings();
+                    self.settings(true);
                     return;
                 }
             },
@@ -698,7 +710,7 @@ impl Ui {
                             if let Some(app) = u.win.application() {
                                 app.send_notification(Some("upload"), &note);
                             }
-                            u.quit();
+                            u.finish_hidden();
                         } else {
                             u.win.present();
                         }

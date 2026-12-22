@@ -19,3 +19,7 @@ button.item:hover { background: alpha(#448aff,0.14); }
 button.toggle:checked { background: #2351bc; color: white; text-shadow: none; }
 .canvas, .thumbnail { background: #222c3d; border-radius: 6px; }
 .status { font-size: 0.94em; border-top: 1px solid alpha(currentColor,0.16); padding-top: 10px; }
+.sidebar button.nav:checked { background: #3469dd; color: white; }
+.sidebar button.nav:checked:hover { background: #285ac5; }
+.section { font-size: 1.1em; font-weight: 700; margin-top: 12px; }
+.pref-row { padding: 12px 14px; border-radius: 9px; border: 1px solid alpha(currentColor,0.12); background: alpha(currentColor,0.035); }

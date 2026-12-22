@@ -163,23 +163,8 @@ enum Action {
     Offline,
 }
 
-pub fn show(parent: &gtk::ApplicationWindow, done: impl Fn() + 'static) -> Result<(), String> {
+pub fn page(win: &gtk::Window, body: &gtk::Box) -> Result<(), String> {
     let profiles = Profiles::load()?;
-    let win = gtk::Window::builder()
-        .title("Einstellungen · Upload-Dienste")
-        .transient_for(parent)
-        .modal(true)
-        .destroy_with_parent(true)
-        .default_width(550)
-        .default_height(700)
-        .build();
-    let body = gtk::Box::new(Vertical, 9);
-    body.add_css_class("pad");
-    let scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&body)
-        .build();
-    win.set_child(Some(&scroll));
     body.append(&label("Upload-Dienste", "title"));
     let mut names: Vec<_> = profiles
         .services
@@ -220,9 +205,9 @@ pub fn show(parent: &gtk::ApplicationWindow, done: impl Fn() + 'static) -> Resul
     key_box.append(&key_row);
     body.append(&key_box);
     auth.connect_selected_notify(move |a| key_box.set_visible(a.selected() == 0));
-    let folder = entry(&body, "SFTP-Ordner", "/uploads");
+    let folder = entry(body, "SFTP-Ordner", "/uploads");
     let base = entry(
-        &body,
+        body,
         "Öffentliche HTTPS-Adresse",
         "https://bilder.example.org/",
     );
@@ -344,9 +329,7 @@ pub fn show(parent: &gtk::ApplicationWindow, done: impl Fn() + 'static) -> Resul
     let keep = std::cell::RefCell::new(Some(form));
     win.connect_close_request(move |_| {
         keep.take();
-        done();
         glib::Propagation::Proceed
     });
-    win.present();
     Ok(())
 }

@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
+mod autostart;
 mod config;
 mod editor;
+mod preferences;
 mod services;
+mod shortcuts;
 mod transfer;
 mod ui;
 use gtk::{gio, glib, prelude::*};
@@ -20,10 +23,32 @@ fn main() -> glib::ExitCode {
         "Bildschirmbereich aufnehmen",
         None,
     );
+    for (name, short, description) in [
+        ("fullscreen", b'f', "Gesamten Bildschirm aufnehmen"),
+        (
+            "background",
+            b'b',
+            "Im Hintergrund starten, ohne eine Aufnahme zu machen",
+        ),
+    ] {
+        app.add_main_option(
+            name,
+            short.into(),
+            glib::OptionFlags::NONE,
+            glib::OptionArg::None,
+            description,
+            None,
+        );
+    }
     let state = OnceCell::new();
     app.connect_command_line(move |app, cmd| {
         let ui = state.get_or_init(|| ui::Ui::new(app));
-        if cmd.options_dict().contains("capture") {
+        let options = cmd.options_dict();
+        if options.contains("background") {
+            ui.background();
+        } else if options.contains("fullscreen") {
+            ui.start(true, true);
+        } else if options.contains("capture") {
             ui.start(true, false);
         } else {
             ui.show();
