@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 mod config;
+mod editor;
+mod services;
 mod transfer;
 mod ui;
 use gtk::{gio, glib, prelude::*};
@@ -22,7 +24,7 @@ fn main() -> glib::ExitCode {
     app.connect_command_line(move |app, cmd| {
         let ui = state.get_or_init(|| ui::Ui::new(app));
         if cmd.options_dict().contains("capture") {
-            ui.start(true);
+            ui.start(true, false);
         } else {
             ui.show();
         }

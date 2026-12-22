@@ -11,6 +11,8 @@ pub struct Settings {
     pub directory: String,
     pub base: String,
     pub quick: bool,
+    pub password: bool,
+    pub port: Option<u16>,
 }
 
 fn path() -> PathBuf {
@@ -32,6 +34,9 @@ fn hostname(s: &str) -> bool {
 
 impl Settings {
     pub fn validate(&self) -> Result<(), String> {
+        if self.port == Some(0) {
+            return Err("Port muss zwischen 1 und 65535 liegen.".into());
+        }
         let host = match self.destination.split_once('@') {
             Some((user, host)) if simple(user, "-_.") && !user.starts_with('-') => host,
             None => &self.destination,
@@ -71,7 +76,17 @@ impl Settings {
     pub fn link(&self, name: &str) -> String {
         format!("{}/{}", self.base.trim_end_matches('/'), name)
     }
+}
 
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Profiles {
+    pub services: Vec<Settings>,
+    pub active: Option<usize>,
+}
+impl Profiles {
+    pub fn selected(&self) -> Option<&Settings> {
+        self.active.and_then(|i| self.services.get(i))
+    }
     pub fn load() -> Result<Self, String> {
         Self::load_from(&path())
     }
@@ -82,37 +97,91 @@ impl Settings {
         }
         ini.load_from_file(p, glib::KeyFileFlags::NONE)
             .map_err(|e| e.to_string())?;
-        let read = |field| {
-            ini.string("Upload", field)
-                .map(String::from)
-                .map_err(|e| e.to_string())
+        let legacy = ini.has_group("Upload");
+        let mut services = Vec::new();
+        let count = if legacy {
+            1
+        } else {
+            ini.integer("General", "Count").map_err(|e| e.to_string())?
         };
-        let cfg = Self {
-            destination: read("Server")?,
-            directory: read("Directory")?,
-            base: read("URL")?,
-            quick: ini.boolean("Upload", "Quick").unwrap_or(false),
+        for id in 0..count {
+            let group = if legacy {
+                "Upload".into()
+            } else {
+                format!("SFTP{id}")
+            };
+            let read = |field| {
+                ini.string(&group, field)
+                    .map(String::from)
+                    .map_err(|e| e.to_string())
+            };
+            let cfg = Settings {
+                destination: read("Server")?,
+                directory: read("Directory")?,
+                base: read("URL")?,
+                quick: ini.boolean(&group, "Quick").unwrap_or(false),
+                password: ini.boolean(&group, "PasswordPrompt").unwrap_or(false),
+                port: if legacy {
+                    None
+                } else {
+                    parse_port(&read("Port")?)?
+                },
+            };
+            cfg.validate()?;
+            services.push(cfg);
+        }
+        let active = if legacy {
+            Some(0)
+        } else {
+            ini.integer("General", "Active")
+                .ok()
+                .and_then(|i| usize::try_from(i).ok())
+                .filter(|i| *i < services.len())
         };
-        cfg.validate()?;
-        Ok(cfg)
+        Ok(Self { services, active })
     }
-
     pub fn save(&self) -> Result<(), String> {
         self.save_to(&path())
     }
     fn save_to(&self, p: &Path) -> Result<(), String> {
-        self.validate()?;
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(p.parent().unwrap())
             .map_err(|e| e.to_string())?;
         let ini = glib::KeyFile::new();
-        ini.set_string("Upload", "Server", &self.destination);
-        ini.set_string("Upload", "Directory", &self.directory);
-        ini.set_string("Upload", "URL", &self.base);
-        ini.set_boolean("Upload", "Quick", self.quick);
+        ini.set_integer("General", "Count", self.services.len() as i32);
+        ini.set_integer(
+            "General",
+            "Active",
+            self.active.map(|i| i as i32).unwrap_or(-1),
+        );
+        for (i, cfg) in self.services.iter().enumerate() {
+            cfg.validate()?;
+            let group = format!("SFTP{i}");
+            ini.set_string(&group, "Server", &cfg.destination);
+            ini.set_string(&group, "Directory", &cfg.directory);
+            ini.set_string(&group, "URL", &cfg.base);
+            ini.set_string(
+                &group,
+                "Port",
+                &cfg.port.map(|p| p.to_string()).unwrap_or_default(),
+            );
+            ini.set_boolean(&group, "PasswordPrompt", cfg.password);
+            ini.set_boolean(&group, "Quick", cfg.quick);
+        }
         ini.save_to_file(p).map_err(|e| e.to_string())
+    }
+}
+pub fn parse_port(s: &str) -> Result<Option<u16>, String> {
+    match s.trim() {
+        "" => Ok(None),
+        p => p
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n != 0)
+            .map(Some)
+            .ok_or("Ungültiger Port. Erlaubt sind 1 bis 65535.".into()),
     }
 }
 
@@ -124,11 +193,28 @@ mod tests {
         let dir = std::env::temp_dir().join(glib::uuid_string_random().as_str());
         fs::create_dir(&dir).unwrap();
         let file = dir.join("settings.ini");
-        assert!(!Settings::load_from(&file).unwrap().quick);
+        assert!(Profiles::load_from(&file).unwrap().selected().is_none());
         let mut cfg = sample();
         cfg.quick = true;
+        cfg.password = true;
+        cfg.port = Some(2222);
+        let mut cfg = Profiles {
+            services: vec![sample(), cfg],
+            active: Some(1),
+        };
         cfg.save_to(&file).unwrap();
-        assert_eq!(Settings::load_from(&file).unwrap(), cfg);
+        assert_eq!(Profiles::load_from(&file).unwrap(), cfg);
+        cfg.active = None;
+        cfg.save_to(&file).unwrap();
+        assert_eq!(Profiles::load_from(&file).unwrap(), cfg);
+        fs::write(
+            &file,
+            "[Upload]\nServer=images\nDirectory=/web\nURL=https://example.org\nQuick=true\n",
+        )
+        .unwrap();
+        let legacy = Profiles::load_from(&file).unwrap();
+        assert!(legacy.selected().unwrap().quick);
+        assert!(!legacy.selected().unwrap().password);
         fs::remove_dir_all(dir).unwrap();
     }
     fn sample() -> Settings {
@@ -136,7 +222,7 @@ mod tests {
             destination: "bilder@192.0.2.10".into(),
             directory: "/web/Meine Bilder".into(),
             base: "https://img.example.org:8443/i/".into(),
-            quick: false,
+            ..Default::default()
         }
     }
     #[test]

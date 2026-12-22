@@ -2,50 +2,74 @@
 
 Sharing Images made easy
 
-Mit **Image Share** wählst du auf KDE Plasma einen Bildschirmbereich aus und teilst ihn über deinen eigenen Server. Die Rust-App lädt das PNG per SFTP hoch und kopiert den HTTPS-Link in die Zwischenablage.
+**0.2.0 · Testversion für Debian 13 und KDE Plasma 6**
 
-**0.1.0 · Testversion für Debian 13 mit KDE Plasma 6.** Die App nutzt GTK 4 für die Oberfläche, KDE Spectacle für die Auswahl, OpenSSH für SFTP und Klipper für die Zwischenablage. Ein Editor und ein eigener Webserver sind nicht enthalten.
+Image Share speichert Bildschirmfotos lokal, lässt dich direkt darauf zeichnen und kann die fertigen Bilder per SFTP teilen. Du kannst direkt starten, auch ohne Server. Die Rust-App verwendet GTK 4, Cairo, KDE Spectacle und OpenSSH.
 
 ## Installation
 
-Wenn du das Debian-Paket bereits hast, öffne das Terminal im Downloadordner und installiere es mit APT. APT löst die benötigten Laufzeitabhängigkeiten auf.
+Öffne das Terminal im Ordner mit dem Debian-Paket und führe den folgenden Befehl aus. APT installiert auch die benötigten Systemkomponenten.
 
 ```sh
-sudo apt install ./image-share_0.1.0_amd64.deb
+sudo apt install ./image-share_0.2.0_amd64.deb
 ```
 
-## Einrichten
+Starte **Image Share** im Anwendungsmenü. Die Installation aktualisiert auch eine vorhandene Version 0.1.0. Wenn das Programm noch offen ist, schließe es vor dem Update. Beim Laden der alten Einstellungen bleiben Server und Sofort-Upload erhalten. Überprüfe diese Option vor der ersten Aufnahme.
 
-1. Richte auf deinem Server ein Verzeichnis ein, das per SFTP beschreibbar ist und das dein Webserver über HTTPS ausliefert. Verwende möglichst einen eigenen Benutzer mit Zugriff nur auf das Uploadverzeichnis. Deaktiviere Verzeichnisauflistung und Skriptausführung für diesen Ordner.
-2. Prüfe den Zugang einmal mit `sftp bilder@server.example.org`. Vergleiche den Fingerabdruck des Servers vor dem Bestätigen über einen unabhängigen Weg. Für den automatischen Upload muss die Anmeldung ohne Passwortdialog funktionieren, etwa mit einem Schlüssel im SSH-Agent. Für abweichende Ports oder Schlüssel nutze einen Host-Alias in `~/.ssh/config`.
-3. Öffne **Image Share** im Anwendungsmenü. Die folgenden Werte sind Beispiele.
+## Aufnehmen und bearbeiten
 
-| Feld | Beispiel | Bedeutung |
-| --- | --- | --- |
-| SFTP-Ziel | `bilder@server.example.org` | Benutzer und Host oder SSH-Alias |
-| Ordner auf dem Server | `/uploads` | Pfad innerhalb der SFTP-Sitzung, auch relativ möglich |
-| Öffentliche HTTPS-Adresse | `https://img.example.org/i/` | Webadresse desselben Ordners ohne Dateinamen |
+1. Wähle in der Seitenleiste **Bereich** oder **Vollbild**. Die Auswahl erfolgt über KDE Spectacle.
+2. Image Share sichert jede neue Aufnahme sofort unter `Screenshots` im persönlichen Bilderordner, meist `~/Bilder/Screenshots`. Über **Screenshot-Ordner** öffnest du das Verzeichnis. Im **Verlauf** findest du die von Image Share angelegten PNG-Dateien mit Vorschau.
+3. Im Editor kannst du mit gedrückter linker Maustaste zeichnen oder Rechtecke aufziehen. Mit **1∶1** prüfst du Details in Originalgröße.
+4. **Speichern** übernimmt die Änderungen in die lokale Datei. **Hochladen** speichert sie ebenfalls und überträgt anschließend das fertige Bild an den aktiven Dienst. Ohne aktives Profil öffnen sich die Einstellungen. Klicke nach dem Einrichten erneut auf **Hochladen**.
 
-4. Wähle **Verbindung testen** und **Speichern**. Der Test wechselt nur in den SFTP-Ordner. Er prüft weder Schreibrechte noch Webserver.
-5. Wähle **Bereich aufnehmen**, markiere einen unkritischen Ausschnitt und bestätige die Vorschau. Füge den Link im Browser ein und prüfe das Ergebnis. Falls der Browser 403 oder 404 meldet, prüfe die Zuordnung zwischen SFTP-Ordner, HTTPS-Adresse und Leserechten.
+| Werkzeug | Funktion |
+| --- | --- |
+| Stift | Mit sechs Farben und einer Breite von 1 bis 60 Pixeln zeichnen |
+| Schwärzen | Den markierten Bereich vollständig schwarz ausfüllen |
+| Weiß abdecken | Den markierten Bereich vollständig weiß ausfüllen |
+| Strg+Z / Strg+Y | Bearbeitungsschritte bis zum Speichern zurücknehmen oder wiederholen |
+| Strg+S | Änderungen lokal speichern |
 
-## Tastenkürzel
+**Vor dem Teilen vertraulicher Inhalte** solltest du den Sofort-Upload ausschalten und die Abdeckung kontrollieren. Beim Speichern werden die markierten Pixel ersetzt. Die hochgeladene PNG-Datei enthält keine rückgängig zu machenden Ebenen. Die ursprüngliche Aufnahme liegt bis zum Speichern unzensiert im lokalen Ordner. Sicherungen, Synchronisierung und bereits hochgeladene Dateien können frühere Fassungen enthalten. Eine nachträgliche Bearbeitung verändert keinen früheren Upload.
 
-Lege in den KDE-Systemeinstellungen unter **Kurzbefehle** einen Befehl für `image-share --capture` an. Wähle eine freie Tastenkombination, zum Beispiel **Strg + Umschalt + Druck**. Der Kurzbefehl verwendet die zuletzt gespeicherten Einstellungen.
+## Optional einen Upload-Dienst hinzufügen
 
-Mit **Sofort hochladen** entfällt nach der Bereichsauswahl die zusätzliche Vorschau. Die Option ist anfangs ausgeschaltet. Ist Klipper nicht erreichbar, zeigt die App den Link zum Kopieren an. Ein Klick auf das Kopiersymbol übernimmt ihn erneut.
+Image Share unterstützt mehrere SFTP-Profile. Der Server muss einen beschreibbaren Ordner per HTTPS bereitstellen. Empfehlenswert sind ein eigenes Upload-Konto und ein Webverzeichnis ohne Verzeichnisauflistung oder Skriptausführung.
 
-## Datenschutz und Grenzen
+1. Prüfe bei einem neuen Server den Hostschlüssel einmalig mit `sftp bilder@server.example.org`, bei abweichendem Port beispielsweise mit `sftp -P 2222 bilder@server.example.org`. Vergleiche den Fingerabdruck über einen unabhängigen Weg, bevor du ihn bestätigst. Unbekannte oder geänderte Schlüssel lehnt die App ab.
+2. Öffne **Einstellungen** und wähle in der Auswahlliste **SFTP-Dienst hinzufügen**. Die Werte unten sind Beispiele.
+3. Mit **Verbindung testen** prüfst du den Zugang zum Ordner. Schreibrechte und die Erreichbarkeit über HTTPS prüfst du mit einem unkritischen Testbild.
+4. Wähle **Speichern und aktivieren**. Für einen Wechsel wähle das gewünschte Profil und aktiviere es. **Nur lokal speichern** deaktiviert den Upload und behält die gespeicherten Profile. **Dienst entfernen** entfernt das ausgewählte Profil aus der App. Die Bilder auf dem Server bleiben erhalten.
 
-- Die App legt Einstellungen unter `$XDG_CONFIG_HOME/image-share/settings.ini` ab, standardmäßig in `~/.config/image-share/`. Sie speichert keine SSH-Passwörter oder Schlüssel. OpenSSH lehnt unbekannte oder geänderte Hostschlüssel ab.
-- Die Aufnahme liegt während des Vorgangs in einem eigenen temporären Verzeichnis mit Modus 0700 und wird bei regulärer Rückkehr auch im Fehlerfall entfernt. Ein harter Prozessabbruch kann Dateien zurücklassen. KDE kann abhängig von deinen Einstellungen einen Verlauf führen.
-- Der Name enthält 128 zufällige Bits. Wer den öffentlichen Link kennt, kann das Bild öffnen. Auch Zwischenablageverlauf und Serverprotokolle können die URL enthalten. Für vertrauliche Aufnahmen brauchst du Zugriffsschutz auf dem Server.
-- Der SFTP-Server muss Dateien anlegen und umbenennen können. Die App lädt zuerst unter einem temporären Namen hoch. Bei einem Abbruch können dort versteckte `.part`-Dateien liegen bleiben. Eine automatische Löschung auf dem Server gibt es nicht.
-- Version 0.1 unterstützt einfache ASCII-Pfade und DNS-Namen oder IPv4. Für IPv6 nutze einen SSH-Alias und für die Webadresse einen DNS-Namen.
+| Feld | Beispiel oder Auswahl |
+| --- | --- |
+| Benutzer und Server | `bilder@server.example.org` oder ein Alias aus `~/.ssh/config` |
+| Port | Leer für die OpenSSH-Vorgabe oder z. B. `2222` |
+| Anmeldung | **Passwort im KDE-Dialog** oder **SSH-Schlüssel / Agent** |
+| SFTP-Ordner | `/uploads` aus Sicht der SFTP-Sitzung |
+| Öffentliche HTTPS-Adresse | `https://img.example.org/i/` für denselben Ordner |
+
+Im Passwortmodus öffnet OpenSSH beim Test oder Upload den KDE-Passwortdialog über KSSHAskPass. Der Server muss die SSH-Anmeldemethode `password` erlauben. Die App speichert ausschließlich die gewählte Anmeldemethode. Für den Schlüsselmodus muss OpenSSH ohne Eingabeaufforderung arbeiten können, z. B. mit einem entsperrten Schlüssel im SSH-Agent.
+
+Bei neuen Profilen ist **Nach der Aufnahme sofort hochladen** ausgeschaltet. Schaltest du die Option ein, geht jede neue Aufnahme nach dem lokalen Speichern unbearbeitet an den Server. Bilder aus dem Verlauf werden nur auf ausdrücklichen Klick hochgeladen.
+
+## Tastenkürzel und Links
+
+Lege in KDE unter **Kurzbefehle** einen Befehl für `image-share --capture` an. Dafür kannst du eine freie Kombination wie **Strg + Umschalt + Druck** nutzen.
+
+Nach erfolgreichem Upload übergibt die App die HTTPS-Adresse an Klipper. Ist der Dienst nicht erreichbar, zeigt die App den Link zum Kopieren an. Die Adresse entsteht aus der eingestellten Basis und einem zufälligen PNG-Namen mit 128 Bit Zufall. Jeder mit dem öffentlichen Link kann das Bild öffnen. Auch Zwischenablageverlauf und Serverprotokolle können die URL enthalten.
+
+## Technische Hinweise
+
+- Profile liegen in `$XDG_CONFIG_HOME/image-share/settings.ini`, standardmäßig in `~/.config/image-share/`. Die App schreibt keine SSH-Passwörter oder privaten Schlüssel in diese Datei.
+- Die lokalen PNG-Dateien erhalten beim Erstellen die Rechte 0600. Temporäre Upload-Kopien liegen in privaten Verzeichnissen. Ein harter Prozessabbruch kann temporäre Dateien hinterlassen.
+- SFTP muss Dateien anlegen und umbenennen können. Bei Abbrüchen können versteckte `.part`-Dateien zurückbleiben. Es gibt keine automatische Löschung auf dem Server.
+- Unterstützt werden einfache ASCII-Pfade, DNS-Namen und IPv4. Für IPv6 nutze einen SSH-Alias und für die Webadresse einen DNS-Namen.
 
 ## Selbst bauen und prüfen
 
-Auf Debian 13 mit den Paketquellen von Debian im Projektordner ausführen. Python wird ausschließlich zum Paketbau benötigt.
+Auf Debian 13 im Projektordner ausführen. Python wird ausschließlich zum Paketbau benötigt.
 
 ```sh
 sudo apt install build-essential pkg-config libgtk-4-dev rustc cargo rustfmt rust-clippy openssh-client openssh-sftp-server python3 dpkg
@@ -55,7 +79,7 @@ cargo test --locked --release -- --include-ignored
 python3 packaging/deb.py
 ```
 
-Das Paket liegt danach unter `dist/`. Der lokale Integrationstest startet den OpenSSH-SFTP-Server mit direkter Ein-/Ausgabe, ohne Netzwerk oder Benutzerkonto. Der Test deckt die Dateiübertragung, den Link und einen fehlenden Zielordner ab. Für einen Desktop-Test unter Plasma zusätzlich Auswahl, Abbruch, Vorschau, Sofort-Upload und Einfügen nach Ende der App ausprobieren.
+Das Paket liegt danach unter `dist/`. Der lokale Integrationstest überträgt ein bearbeitetes PNG direkt an den OpenSSH-SFTP-Server und prüft das Ergebnis. Dabei findet keine SSH-Anmeldung über das Netzwerk statt. Für den Desktop-Test unter KDE Plasma zusätzlich Bereich, Vollbild, Abbruch, Stift und Rechtecke, Passwortabfrage, Tastenkürzel sowie Einfügen des Links nach dem Schließen prüfen.
 
 ## Lizenz
 

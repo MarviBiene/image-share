@@ -1,5 +1,7 @@
 use crate::{
-    config::Settings,
+    config::Profiles,
+    editor::{self, Document, Tool},
+    services,
     transfer::{self, Shot},
 };
 use gtk::{
@@ -8,45 +10,71 @@ use gtk::{
     Align,
     Orientation::{Horizontal, Vertical},
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 
+type Handle = Rc<Ui>;
 pub struct Ui {
     win: gtk::ApplicationWindow,
-    form: gtk::Box,
-    server: gtk::Entry,
-    folder: gtk::Entry,
-    base: gtk::Entry,
-    quick: gtk::Switch,
+    root: gtk::Box,
+    stack: gtk::Stack,
+    history: gtk::Box,
+    heading: gtk::Label,
+    area: gtk::DrawingArea,
+    actual: gtk::ToggleButton,
+    active: gtk::Label,
     status: gtk::Label,
     link: gtk::Entry,
+    save: gtk::Button,
+    undo: gtk::Button,
+    redo: gtk::Button,
+    upload: gtk::Button,
+    doc: RefCell<Option<Document>>,
     busy: Cell<bool>,
+    settings_open: Cell<bool>,
+    tool: Cell<Tool>,
+    color: gtk::DropDown,
+    width: gtk::SpinButton,
 }
 
-fn label(text: &str, class: &str) -> gtk::Label {
-    let widget = gtk::Label::builder()
+pub fn label(text: &str, class: &str) -> gtk::Label {
+    let l = gtk::Label::builder()
         .label(text)
-        .xalign(0.0)
+        .xalign(0.)
         .wrap(true)
         .build();
-    widget.add_css_class(class);
-    widget
+    l.add_css_class(class);
+    l
 }
-
-fn field(parent: &gtk::Box, title: &str, placeholder: &str, value: &str) -> gtk::Entry {
-    let entry = gtk::Entry::builder()
-        .placeholder_text(placeholder)
-        .text(value)
-        .hexpand(true)
-        .build();
-    let caption = label(title, "caption");
-    caption.set_mnemonic_widget(Some(&entry));
-    parent.append(&caption);
-    parent.append(&entry);
-    entry
+fn action(text: &str, icon: &str) -> gtk::Button {
+    let row = gtk::Box::new(Horizontal, 9);
+    row.append(&gtk::Image::from_icon_name(icon));
+    row.append(&gtk::Label::new(Some(text)));
+    let b = gtk::Button::builder().child(&row).build();
+    b.add_css_class("nav");
+    b
 }
-
+fn listen(b: &gtk::Button, ui: &Handle, f: impl Fn(&Handle) + 'static) {
+    let weak = Rc::downgrade(ui);
+    b.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            f(&ui);
+        }
+    });
+}
+fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+    gtk::ScrolledWindow::builder()
+        .child(child)
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build()
+}
 impl Ui {
-    pub fn new(app: &gtk::Application) -> Rc<Self> {
+    pub fn new(app: &gtk::Application) -> Handle {
         let css = gtk::CssProvider::new();
         css.load_from_string(include_str!("style.css"));
         gtk::style_context_add_provider_for_display(
@@ -57,321 +85,638 @@ impl Ui {
         let win = gtk::ApplicationWindow::builder()
             .application(app)
             .title("Image Share")
-            .default_width(510)
+            .default_width(1030)
+            .default_height(680)
             .icon_name("io.github.marvibiene.ImageShare")
             .build();
-        let outer = gtk::Box::new(Vertical, 12);
-        outer.add_css_class("outer");
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(720)
-            .child(&outer)
-            .build();
-        win.set_child(Some(&scroll));
-        let form = gtk::Box::new(Vertical, 12);
-        outer.append(&form);
-        let heading = gtk::Box::new(Horizontal, 12);
+        let root = gtk::Box::new(Horizontal, 0);
+        win.set_child(Some(&root));
+        let side = gtk::Box::new(Vertical, 5);
+        side.add_css_class("sidebar");
+        side.set_width_request(215);
+        let brand = gtk::Box::new(Horizontal, 9);
         let icon = gtk::Image::from_icon_name("io.github.marvibiene.ImageShare");
-        icon.set_pixel_size(44);
-        heading.append(&icon);
-        let titles = gtk::Box::new(Vertical, 2);
-        titles.append(&label("Image Share", "title"));
-        titles.append(&label("Bildschirmfotos auf deinem Server teilen", "muted"));
-        heading.append(&titles);
-        form.append(&heading);
-        let capture = gtk::Button::with_label("Bereich aufnehmen");
-        capture.add_css_class("capture");
-        form.append(&capture);
-        let panel = gtk::Box::new(Vertical, 6);
-        panel.add_css_class("panel");
-        form.append(&panel);
-        let (cfg, msg) = match Settings::load() {
-            Ok(c) if c.destination.is_empty() => (c, "Trage zuerst dein SFTP-Ziel ein.".to_owned()),
-            Ok(c) => (c, "Bereit für eine Aufnahme.".to_owned()),
-            Err(e) => (
-                Settings::default(),
-                format!("Einstellungen nicht geladen. {e}"),
-            ),
-        };
-        let server = field(
-            &panel,
-            "SFTP-Ziel",
-            "benutzer@server oder SSH-Alias",
-            &cfg.destination,
-        );
-        let folder = field(
-            &panel,
-            "Ordner auf dem Server",
-            "/var/www/bilder",
-            &cfg.directory,
-        );
-        let base = field(
-            &panel,
-            "Öffentliche HTTPS-Adresse",
-            "https://bilder.example.org/",
-            &cfg.base,
-        );
-        panel.append(&label(
-            "SSH-Schlüssel und Port übernimmt Image Share aus deiner OpenSSH-Konfiguration.",
-            "muted",
-        ));
-        let row = gtk::Box::new(Horizontal, 14);
-        let text = gtk::Box::new(Vertical, 2);
-        text.set_hexpand(true);
-        text.append(&label("Sofort hochladen", "caption"));
-        text.append(&label(
-            "Nach der Auswahl die Vorschau überspringen.",
-            "muted",
-        ));
-        row.append(&text);
-        let quick = gtk::Switch::builder()
-            .active(cfg.quick)
-            .valign(Align::Center)
+        icon.set_pixel_size(32);
+        brand.append(&icon);
+        brand.append(&label("Image Share", "brand"));
+        side.append(&brand);
+        let region = action("Bereich", "edit-select-all-symbolic");
+        region.add_css_class("primary");
+        let full = action("Vollbild", "video-display-symbolic");
+        let recent = action("Verlauf", "document-open-recent-symbolic");
+        let folder = action("Screenshot-Ordner", "folder-open-symbolic");
+        let settings = action("Einstellungen", "preferences-system-symbolic");
+        side.append(&label("AUFNEHMEN", "group"));
+        side.append(&region);
+        side.append(&full);
+        side.append(&label("BIBLIOTHEK", "group"));
+        side.append(&recent);
+        side.append(&folder);
+        let spacer = gtk::Box::new(Vertical, 0);
+        spacer.set_vexpand(true);
+        side.append(&spacer);
+        side.append(&label("UPLOAD-DIENST", "group"));
+        let active = label("Nur lokal", "destination");
+        active.set_max_width_chars(21);
+        active.set_lines(3);
+        active.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        side.append(&active);
+        side.append(&settings);
+        root.append(&side);
+        let content = gtk::Box::new(Vertical, 12);
+        content.add_css_class("pad");
+        content.set_hexpand(true);
+        let stack = gtk::Stack::builder().vexpand(true).build();
+        let home = gtk::Box::new(Vertical, 12);
+        home.append(&label("Aufnahmen", "title"));
+        let path = label(&editor::folder().display().to_string(), "hint");
+        path.set_selectable(true);
+        path.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        home.append(&path);
+        let history = gtk::Box::new(Vertical, 5);
+        home.append(&scroll(&history));
+        stack.add_named(&home, Some("history"));
+        let edit = gtk::Box::new(Vertical, 12);
+        let heading = label("Bild bearbeiten", "title");
+        heading.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        edit.append(&heading);
+        let toolbar = gtk::Box::new(Horizontal, 6);
+        let pen = gtk::ToggleButton::with_label("Stift");
+        let black = gtk::ToggleButton::with_label("Schwärzen");
+        let white = gtk::ToggleButton::with_label("Weiß abdecken");
+        black.set_group(Some(&pen));
+        white.set_group(Some(&pen));
+        pen.set_active(true);
+        for button in [&pen, &black, &white] {
+            toolbar.append(button);
+        }
+        let color =
+            gtk::DropDown::from_strings(&["Rot", "Blau", "Grün", "Gelb", "Schwarz", "Weiß"]);
+        let width = gtk::SpinButton::with_range(1., 60., 1.);
+        width.set_value(5.);
+        width.set_tooltip_text(Some("Strichstärke in Pixeln"));
+        toolbar.append(&color);
+        toolbar.append(&width);
+        let undo = gtk::Button::from_icon_name("edit-undo-symbolic");
+        undo.set_tooltip_text(Some("Rückgängig (Strg+Z)"));
+        let redo = gtk::Button::from_icon_name("edit-redo-symbolic");
+        redo.set_tooltip_text(Some("Wiederholen (Strg+Y)"));
+        toolbar.append(&undo);
+        toolbar.append(&redo);
+        let actual = gtk::ToggleButton::with_label("1∶1");
+        actual.set_tooltip_text(Some("In Originalgröße anzeigen"));
+        toolbar.append(&actual);
+        let tools = gtk::ScrolledWindow::builder()
+            .child(&toolbar)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
             .build();
-        row.append(&quick);
-        form.append(&row);
-        let actions = gtk::Box::new(Horizontal, 10);
-        actions.set_homogeneous(true);
-        let test = gtk::Button::with_label("Verbindung testen");
+        edit.append(&tools);
+        let area = gtk::DrawingArea::builder()
+            .vexpand(true)
+            .hexpand(true)
+            .content_height(180)
+            .build();
+        area.set_cursor_from_name(Some("crosshair"));
+        area.add_css_class("canvas");
+        let viewport = gtk::ScrolledWindow::builder()
+            .child(&area)
+            .vexpand(true)
+            .min_content_height(180)
+            .build();
+        edit.append(&viewport);
+        let bottom = gtk::Box::new(Horizontal, 8);
+        let hint = label(
+            "Speichern und Hochladen übernehmen die Änderungen in die lokale PNG-Datei.",
+            "hint",
+        );
+        hint.set_hexpand(true);
+        hint.set_max_width_chars(48);
+        bottom.append(&hint);
         let save = gtk::Button::with_label("Speichern");
-        actions.append(&test);
-        actions.append(&save);
-        form.append(&actions);
-        let status = label(&msg, "status");
-        status.set_max_width_chars(55);
-        outer.append(&status);
+        let upload = gtk::Button::with_label("Hochladen");
+        upload.add_css_class("primary");
+        bottom.append(&save);
+        bottom.append(&upload);
+        edit.append(&bottom);
+        stack.add_named(&edit, Some("editor"));
+        content.append(&stack);
         let link = gtk::Entry::builder().editable(false).visible(false).build();
         link.set_secondary_icon_name(Some("edit-copy-symbolic"));
         link.set_secondary_icon_tooltip_text(Some("Link kopieren"));
-        link.connect_icon_press(|entry, _| entry.clipboard().set_text(&entry.text()));
-        outer.append(&link);
+        link.connect_icon_press(|e, _| e.clipboard().set_text(&e.text()));
+        content.append(&link);
+        let status = label(
+            "Bereit. Neue Aufnahmen werden im Screenshot-Ordner gespeichert.",
+            "status",
+        );
+        status.set_max_width_chars(72);
+        content.append(&status);
+        root.append(&content);
         let ui = Rc::new(Self {
             win,
-            form,
-            server,
-            folder,
-            base,
-            quick,
+            root,
+            stack,
+            history,
+            heading,
+            area,
+            actual,
+            active,
             status,
             link,
+            save,
+            undo,
+            redo,
+            upload,
+            doc: RefCell::new(None),
             busy: Cell::new(false),
+            settings_open: Cell::new(false),
+            tool: Cell::new(Tool::Pen),
+            color,
+            width,
         });
-        let weak = Rc::downgrade(&ui);
-        capture.connect_clicked(move |_| {
-            if let Some(u) = weak.upgrade() {
-                u.start(false);
+        for (button, tool) in [(pen, Tool::Pen), (black, Tool::Black), (white, Tool::White)] {
+            let weak = Rc::downgrade(&ui);
+            button.connect_toggled(move |b| {
+                if b.is_active() {
+                    if let Some(u) = weak.upgrade() {
+                        u.tool.set(tool);
+                        u.width.set_sensitive(tool == Tool::Pen);
+                        u.color.set_sensitive(tool == Tool::Pen);
+                        u.status.set_text(if tool == Tool::Pen {
+                            "Mit gedrückter Maustaste zeichnen."
+                        } else {
+                            "Rechteck aufziehen. Die markierten Pixel werden vollständig abgedeckt."
+                        });
+                    }
+                }
+            });
+        }
+        listen(&region, &ui, |u| u.start(false, false));
+        listen(&full, &ui, |u| u.start(false, true));
+        listen(&recent, &ui, |u| u.leave(|u| u.gallery()));
+        listen(&folder, &ui, |u| {
+            let path = editor::folder();
+            if let Err(e) = std::fs::create_dir_all(&path) {
+                u.status.set_text(&e.to_string());
+                return;
+            }
+            if let Err(e) = gio::AppInfo::launch_default_for_uri(
+                &gio::File::for_path(path).uri(),
+                None::<&gio::AppLaunchContext>,
+            ) {
+                u.status.set_text(&e.to_string());
             }
         });
+        listen(&settings, &ui, Self::settings);
+        listen(&ui.save, &ui, Self::save);
+        listen(&ui.upload, &ui, |u| u.manual_upload());
+        listen(&ui.undo, &ui, |u| u.modify(Document::undo));
+        listen(&ui.redo, &ui, |u| u.modify(Document::redo));
         let weak = Rc::downgrade(&ui);
-        save.connect_clicked(move |_| {
+        ui.actual.connect_toggled(move |b| {
             if let Some(u) = weak.upgrade() {
-                match u.settings().save() {
-                    Ok(()) => u.status.set_text("Einstellungen gespeichert."),
-                    Err(e) => u.status.set_text(&e),
+                let (w, h) = u
+                    .doc
+                    .borrow()
+                    .as_ref()
+                    .filter(|_| b.is_active())
+                    .map(Document::size)
+                    .unwrap_or((0., 180.));
+                u.area.set_content_width(w as i32);
+                u.area.set_content_height(h as i32);
+            }
+        });
+        ui.bind_canvas();
+        let weak = Rc::downgrade(&ui);
+        ui.win.connect_close_request(move |_| {
+            if let Some(u) = weak.upgrade() {
+                if u.busy.get() {
+                    return glib::Propagation::Stop;
+                }
+                if u.dirty() {
+                    u.leave(|u| u.quit());
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        ui.refresh_profile();
+        ui
+    }
+    fn bind_canvas(self: &Handle) {
+        let weak = Rc::downgrade(self);
+        self.area.set_draw_func(move |_, c, w, h| {
+            if let Some(u) = weak.upgrade() {
+                if let Some(doc) = u.doc.borrow().as_ref() {
+                    if let Err(e) = doc.draw(c, (w as f64, h as f64)) {
+                        u.status.set_text(&e.to_string());
+                    }
                 }
             }
         });
-        let weak = Rc::downgrade(&ui);
-        test.connect_clicked(move |_| {
+        let drag = gtk::GestureDrag::new();
+        let weak = Rc::downgrade(self);
+        drag.connect_drag_begin(move |_, x, y| {
             if let Some(u) = weak.upgrade() {
-                u.test();
+                let colors = [
+                    (0.95, 0.12, 0.14),
+                    (0., 0.44, 1.),
+                    (0., 0.78, 0.35),
+                    (1., 0.8, 0.),
+                    (0., 0., 0.),
+                    (1., 1., 1.),
+                ];
+                let rgb = colors[u.color.selected() as usize];
+                u.modify(|d| d.begin(u.view(), (x, y), u.tool.get(), rgb, u.width.value()));
             }
         });
-        let weak = Rc::downgrade(&ui);
-        ui.win.connect_close_request(move |_| {
-            if weak.upgrade().is_some_and(|u| u.busy.get()) {
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
+        let handler = |end: bool| {
+            let weak = Rc::downgrade(self);
+            move |drag: &gtk::GestureDrag, dx: f64, dy: f64| {
+                if let (Some(u), Some((x, y))) = (weak.upgrade(), drag.start_point()) {
+                    u.modify(|d| d.update(u.view(), (x + dx, y + dy), end));
+                }
             }
+        };
+        drag.connect_drag_update(handler(false));
+        drag.connect_drag_end(handler(true));
+        self.area.add_controller(drag);
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            if let Some(u) = weak.upgrade() {
+                if state.contains(gdk::ModifierType::CONTROL_MASK)
+                    && !u.busy.get()
+                    && u.doc.borrow().is_some()
+                {
+                    match key {
+                        gdk::Key::z => u.modify(Document::undo),
+                        gdk::Key::y => u.modify(Document::redo),
+                        gdk::Key::s => u.save(),
+                        _ => return glib::Propagation::Proceed,
+                    }
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
         });
-        ui
+        self.win.add_controller(keys);
     }
-
-    fn settings(&self) -> Settings {
-        Settings {
-            destination: self.server.text().trim().into(),
-            directory: self.folder.text().trim().into(),
-            base: self.base.text().trim().into(),
-            quick: self.quick.is_active(),
+    fn view(&self) -> (f64, f64) {
+        (self.area.width() as f64, self.area.height() as f64)
+    }
+    fn dirty(&self) -> bool {
+        self.doc.borrow().as_ref().is_some_and(Document::dirty)
+    }
+    fn modify(&self, apply: impl FnOnce(&mut Document)) {
+        if let Some(doc) = self.doc.borrow_mut().as_mut() {
+            apply(doc);
+            self.save.set_sensitive(doc.dirty());
+            self.undo.set_sensitive(doc.dirty());
+            self.redo.set_sensitive(doc.can_redo());
+            if doc.dirty() && gtk::prelude::WidgetExt::is_visible(&self.link) {
+                self.link.set_visible(false);
+                self.status.set_text(
+                    "Änderungen sind lokal. Bereits hochgeladene Bilder bleiben unverändert.",
+                );
+            }
+        }
+        self.area.queue_draw();
+    }
+    fn leave(self: &Handle, next: impl FnOnce(&Handle) + 'static) {
+        if !self.dirty() {
+            next(self);
+            return;
+        }
+        let u = self.clone();
+        let dialog = gtk::AlertDialog::builder()
+            .message("Änderungen speichern?")
+            .detail("Beim Verwerfen bleibt die zuletzt gespeicherte Datei erhalten.")
+            .buttons(["Abbrechen", "Verwerfen", "Speichern"])
+            .cancel_button(0)
+            .default_button(2)
+            .build();
+        self.lock(true);
+        glib::spawn_future_local(async move {
+            let answer = dialog.choose_future(Some(&u.win)).await;
+            u.lock(false);
+            match answer {
+                Ok(2) => {
+                    u.save();
+                    if !u.dirty() {
+                        next(&u);
+                    }
+                }
+                Ok(1) => {
+                    u.modify(|d| {
+                        while d.dirty() {
+                            d.undo()
+                        }
+                    });
+                    next(&u);
+                }
+                _ => {}
+            }
+        });
+    }
+    fn save(self: &Handle) {
+        let result = self.doc.borrow_mut().as_mut().map(Document::save);
+        match result {
+            Some(Ok(_)) => {
+                self.modify(|_| {});
+                self.status.set_text("Änderungen lokal gespeichert.");
+            }
+            Some(Err(e)) => self.status.set_text(&e),
+            None => {}
         }
     }
-    pub fn show(&self) {
+    fn refresh_profile(&self) {
+        let name = match Profiles::load() {
+            Ok(p) => p
+                .selected()
+                .map(|s| {
+                    format!(
+                        "{}\n{}",
+                        s.base,
+                        if s.quick {
+                            "Sofort-Upload aktiv"
+                        } else {
+                            "Manuell"
+                        }
+                    )
+                })
+                .unwrap_or_else(|| "Nur lokal".into()),
+            Err(e) => {
+                self.status.set_text(&e);
+                "Konfiguration prüfen".into()
+            }
+        };
+        self.active.set_text(&name);
+        self.active.set_tooltip_text(Some(&name));
+    }
+    fn settings(self: &Handle) {
+        if self.settings_open.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        if let Err(e) = services::show(&self.win, move || {
+            if let Some(u) = weak.upgrade() {
+                u.settings_open.set(false);
+                u.refresh_profile();
+            }
+        }) {
+            self.settings_open.set(false);
+            self.status.set_text(&e);
+        }
+    }
+    pub fn show(self: &Handle) {
+        if self.doc.borrow().is_none() && !self.busy.get() {
+            self.gallery();
+        }
         self.win.present();
+    }
+    fn quit(&self) {
+        if let Some(app) = self.win.application() {
+            app.quit();
+        }
     }
     fn lock(&self, busy: bool) {
         self.busy.set(busy);
-        self.form.set_sensitive(!busy);
-        if busy {
-            self.link.set_visible(false);
+        self.root.set_sensitive(!busy);
+    }
+    fn gallery(self: &Handle) {
+        self.doc.replace(None);
+        self.link.set_visible(false);
+        self.stack.set_visible_child_name("history");
+        while let Some(w) = self.history.first_child() {
+            self.history.remove(&w);
+        }
+        let paths = editor::history();
+        if paths.is_empty() {
+            let welcome = gtk::Box::new(Vertical, 12);
+            welcome.set_valign(Align::Center);
+            welcome.set_vexpand(true);
+            let image = gtk::Image::from_icon_name("camera-photo-symbolic");
+            image.set_pixel_size(56);
+            image.add_css_class("hint");
+            welcome.append(&image);
+            let title = label("Deine erste Aufnahme", "brand");
+            title.set_halign(Align::Center);
+            welcome.append(&title);
+            let info=label("Wähle einen Bereich oder den ganzen Bildschirm.\nZum Speichern brauchst du keinen Upload-Dienst.","hint");
+            info.set_halign(Align::Center);
+            info.set_justify(gtk::Justification::Center);
+            welcome.append(&info);
+            let b = gtk::Button::with_label("Bereich aufnehmen");
+            b.set_halign(Align::Center);
+            b.add_css_class("primary");
+            listen(&b, self, |u| u.start(false, false));
+            welcome.append(&b);
+            self.history.append(&welcome);
+        } else {
+            self.status
+                .set_text("Wähle eine Aufnahme zum Bearbeiten oder Hochladen.");
+            self.page(Rc::new(paths), 0);
         }
     }
-    fn test(self: Rc<Self>) {
-        let cfg = self.settings();
-        if let Err(e) = cfg.validate() {
-            self.status.set_text(&e);
+    fn page(self: &Handle, paths: Rc<Vec<PathBuf>>, offset: usize) {
+        const PAGE: usize = 12;
+        for path in paths.iter().skip(offset).take(PAGE) {
+            let row = gtk::Box::new(Horizontal, 15);
+            let thumb = gtk::Picture::new();
+            thumb.set_size_request(114, 66);
+            thumb.set_content_fit(gtk::ContentFit::Contain);
+            thumb.add_css_class("thumbnail");
+            row.append(&thumb);
+            let file = path.clone();
+            let picture = thumb.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(pic) = picture.upgrade() {
+                    if let Ok(p) =
+                        gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&file, 228, 132, true)
+                    {
+                        pic.set_paintable(Some(&gdk::Texture::for_pixbuf(&p)));
+                    }
+                }
+            });
+            let desc = gtk::Box::new(Vertical, 4);
+            desc.set_hexpand(true);
+            desc.set_valign(Align::Center);
+            let name = path.file_stem().unwrap().to_string_lossy();
+            let mut pieces = name.trim_start_matches("ImageShare_").split('_');
+            let date = pieces.next().unwrap_or_default();
+            let time = pieces.next().unwrap_or_default();
+            desc.append(&label(
+                &format!("{date}    {}", time.replace('-', ":")),
+                "caption",
+            ));
+            desc.append(&label(
+                &format!(
+                    "PNG   ·   {} KiB",
+                    path.metadata().map_or(0, |m| m.len().div_ceil(1024))
+                ),
+                "hint",
+            ));
+            row.append(&desc);
+            row.append(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let b = gtk::Button::builder().child(&row).build();
+            b.add_css_class("item");
+            let path = path.clone();
+            listen(&b, self, move |u| match Document::open(path.clone()) {
+                Ok(doc) => u.edit(doc),
+                Err(e) => u.status.set_text(&e),
+            });
+            self.history.append(&b);
+        }
+        if paths.len() > offset + PAGE {
+            let more = gtk::Button::with_label("Weitere Aufnahmen");
+            let weak = Rc::downgrade(self);
+            more.connect_clicked(move |b| {
+                if let Some(u) = weak.upgrade() {
+                    u.history.remove(b);
+                    u.page(paths.clone(), offset + PAGE);
+                }
+            });
+            self.history.append(&more);
+        }
+    }
+    fn edit(&self, doc: Document) {
+        let (w, h) = doc.size();
+        self.heading
+            .set_text(&format!("Bild bearbeiten   ·   {w} × {h}"));
+        self.heading
+            .set_tooltip_text(Some(&doc.path.display().to_string()));
+        self.link.set_visible(false);
+        self.actual.set_active(false);
+        self.doc.replace(Some(doc));
+        self.modify(|_| {});
+        self.stack.set_visible_child_name("editor");
+        while let Some(w) = self.history.first_child() {
+            self.history.remove(&w);
+        }
+        self.status
+            .set_text("Lokal gespeichert. Zeichne frei oder ziehe ein Rechteck zum Abdecken auf.");
+    }
+    pub fn start(self: &Handle, shortcut: bool, full: bool) {
+        if self.busy.get() || self.settings_open.get() {
             return;
         }
-        self.lock(true);
-        self.status
-            .set_text("Verbindung und Ordner werden geprüft …");
-        glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || transfer::test_connection(&cfg)).await;
-            let msg = match result {
-                Ok(Ok(())) => {
-                    "Ordner erreichbar. Schreibzugriff und HTTPS wurden nicht geprüft.".into()
+        self.leave(move |ui| {
+            let background = shortcut && !ui.win.is_visible();
+            ui.lock(true);
+            ui.win.set_visible(false);
+            let u = ui.clone();
+            glib::spawn_future_local(async move {
+                glib::timeout_future(Duration::from_millis(220)).await;
+                let result = gio::spawn_blocking(move || Shot::capture(full))
+                    .await
+                    .unwrap_or_else(|_| Err("Aufnahme fehlgeschlagen.".into()))
+                    .and_then(|s| s.map(|s| Document::from_capture(&s.path)).transpose());
+                u.lock(false);
+                match result {
+                    Ok(Some(doc)) => {
+                        u.edit(doc);
+                        match Profiles::load() {
+                            Ok(p) => match p.selected() {
+                                Some(cfg) if cfg.quick => u.upload(cfg.clone(), background),
+                                _ => u.show(),
+                            },
+                            Err(e) => {
+                                u.show();
+                                u.status.set_text(&format!("Nur lokal gespeichert. {e}"));
+                            }
+                        }
+                    }
+                    Ok(None) if background => u.quit(),
+                    Ok(None) => {
+                        u.show();
+                        u.status.set_text("Keine Aufnahme übernommen.");
+                    }
+                    Err(e) => {
+                        u.show();
+                        u.status.set_text(&e);
+                    }
                 }
-                Ok(Err(e)) => e,
-                Err(_) => "Test abgebrochen.".into(),
-            };
-            self.status.set_text(&msg);
-            self.lock(false);
+            });
         });
     }
-    pub fn start(self: &Rc<Self>, shortcut: bool) {
-        if self.busy.get() {
-            return;
-        }
-        let cfg = if shortcut {
-            Settings::load()
-        } else {
-            Ok(self.settings())
-        };
-        let cfg = match cfg.and_then(|s| {
-            s.validate()?;
-            Ok(s)
-        }) {
-            Ok(c) => c,
+
+    fn manual_upload(self: &Handle) {
+        let cfg = match Profiles::load() {
+            Ok(p) => match p.selected() {
+                Some(s) => s.clone(),
+                _ => {
+                    self.show();
+                    self.settings();
+                    return;
+                }
+            },
             Err(e) => {
                 self.show();
                 self.status.set_text(&e);
                 return;
             }
         };
-        let background = shortcut && !self.win.is_visible();
+        self.upload(cfg, false);
+    }
+
+    fn upload(self: &Handle, cfg: crate::config::Settings, background: bool) {
+        // Use the rendered bytes directly, never reopen the original file for transfer.
+        let result = self.doc.borrow_mut().as_mut().map(Document::save);
+        let bytes = match result {
+            Some(Ok(png)) => png,
+            Some(Err(e)) => {
+                self.show();
+                self.status.set_text(&e);
+                return;
+            }
+            None => return,
+        };
+        self.modify(|_| {});
         self.lock(true);
-        self.win.set_visible(false);
-        self.status.set_text("Aufnahme läuft …");
-        let ui = self.clone();
+        self.link.set_visible(false);
+        self.status.set_text("Lade über SFTP hoch …");
+        let u = self.clone();
         glib::spawn_future_local(async move {
-            glib::timeout_future(Duration::from_millis(220)).await;
-            let outcome = ui.capture(cfg).await;
-            match outcome {
-                Ok(Some(url)) => {
-                    ui.link.set_text(&url);
-                    ui.link.set_visible(true);
-                    let copied = klipper(&url).await;
-                    if !copied {
-                        ui.show();
-                        ui.win.clipboard().set_text(&url);
-                        ui.status.set_text("Hochgeladen. Klipper ist nicht erreichbar. Falls nötig, kopiere den Link unten.");
-                    } else {
-                        ui.status
+            let result = gio::spawn_blocking(move || {
+                let shot = Shot::from_png(&bytes)?;
+                transfer::upload(&cfg, &shot)
+            })
+            .await
+            .unwrap_or_else(|_| Err("Upload abgebrochen.".into()));
+            match result {
+                Ok(url) => {
+                    u.link.set_text(&url);
+                    u.link.set_visible(true);
+                    if klipper(&url).await {
+                        u.status
                             .set_text("Hochgeladen. Der Link ist in der Zwischenablage.");
                         if background {
                             let note = gio::Notification::new("Link kopiert");
                             note.set_body(Some("Das Bildschirmfoto wurde hochgeladen."));
-                            ui.win
-                                .application()
-                                .unwrap()
-                                .send_notification(Some("upload"), &note);
-                            ui.win.application().unwrap().quit();
+                            if let Some(app) = u.win.application() {
+                                app.send_notification(Some("upload"), &note);
+                            }
+                            u.quit();
                         } else {
-                            ui.show();
+                            u.win.present();
                         }
-                    }
-                }
-                Ok(None) => {
-                    ui.status
-                        .set_text("Keine Aufnahme übernommen. Es wurde nichts hochgeladen.");
-                    if background {
-                        ui.win.application().unwrap().quit();
                     } else {
-                        ui.show();
+                        u.win.present();
+                        u.win.clipboard().set_text(&url);
+                        u.status.set_text("Hochgeladen. Klipper ist nicht erreichbar. Falls nötig, kopiere den Link oben.");
                     }
                 }
                 Err(e) => {
-                    ui.status.set_text(&e);
-                    ui.show();
+                    u.win.present();
+                    u.status.set_text(&format!("Bild lokal gespeichert. {e}"));
                 }
             }
-            ui.lock(false);
+            u.lock(false);
         });
     }
-    async fn capture(&self, cfg: Settings) -> Result<Option<String>, String> {
-        let Some(shot) = gio::spawn_blocking(Shot::capture)
-            .await
-            .map_err(|_| "Aufnahme fehlgeschlagen.")??
-        else {
-            return Ok(None);
-        };
-        if !cfg.quick {
-            let dialog = gtk::Window::builder()
-                .transient_for(&self.win)
-                .modal(true)
-                .default_width(630)
-                .default_height(440)
-                .title("Aufnahme teilen")
-                .build();
-            let body = gtk::Box::new(Vertical, 12);
-            dialog.set_child(Some(&body));
-            body.add_css_class("outer");
-            body.set_spacing(12);
-            let texture = gdk::Texture::from_file(&gio::File::for_path(&shot.path))
-                .map_err(|_| "Vorschau konnte nicht geladen werden. Kein Upload.")?;
-            let image = gtk::Picture::for_paintable(&texture);
-            image.set_height_request(290);
-            image.set_vexpand(true);
-            image.set_content_fit(gtk::ContentFit::Contain);
-            body.append(&image);
-            body.append(&label(
-                &format!("Ziel: {} · {}", cfg.destination, cfg.directory),
-                "caption",
-            ));
-            body.append(&label(
-                "Bei einem öffentlichen Ordner kann jeder mit dem Link das Bild öffnen.",
-                "muted",
-            ));
-            let buttons = gtk::Box::new(Horizontal, 10);
-            buttons.set_homogeneous(true);
-            let discard = gtk::Button::with_label("Verwerfen");
-            let approve = gtk::Button::with_label("Hochladen");
-            approve.add_css_class("suggested-action");
-            buttons.append(&discard);
-            buttons.append(&approve);
-            body.append(&buttons);
-            let (sender, receiver) = futures_channel::oneshot::channel();
-            let sender = Rc::new(Cell::new(Some(sender)));
-            for (button, choice) in [(discard, false), (approve, true)] {
-                let sender = sender.clone();
-                button.connect_clicked(move |_| {
-                    if let Some(tx) = sender.take() {
-                        let _ = tx.send(choice);
-                    }
-                });
-            }
-            dialog.connect_close_request(move |_| {
-                if let Some(tx) = sender.take() {
-                    let _ = tx.send(false);
-                }
-                glib::Propagation::Proceed
-            });
-            dialog.present();
-            let confirmed = receiver.await.unwrap_or(false);
-            dialog.destroy();
-            if !confirmed {
-                return Ok(None);
-            }
-        }
-        self.status.set_text("Lade über SFTP hoch …");
-        gio::spawn_blocking(move || transfer::upload(&cfg, &shot))
-            .await
-            .map_err(|_| "Upload abgebrochen.")?
-            .map(Some)
-    }
 }
-
 // Klipper keeps the URL even after a shortcut invocation exits.
 async fn klipper(url: &str) -> bool {
     let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {

@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Image Share
-Comment=Share a screen region via SFTP
-Comment[de]=Bildschirmbereich per SFTP teilen
+Comment=Capture, edit and share screenshots
+Comment[de]=Bildschirmfotos aufnehmen, bearbeiten und teilen
 Exec=image-share
 Icon=io.github.marvibiene.ImageShare
 Terminal=false
