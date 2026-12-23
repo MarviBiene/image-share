@@ -1,0 +1,17 @@
+[package]
+name = "image-share"
+version = "0.6.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+license = "GPL-3.0-only"
+repository = "https://github.com/MarviBiene/image-share"
+description = "Bildschirmfotos über SFTP teilen"
+
+[dependencies]
+cairo-rs = { version = "0.20", features = ["png"] }
+gtk = { package = "gtk4", version = "0.9", features = ["v4_12"] }
+
+[profile.release]
+strip = true
+opt-level = 2

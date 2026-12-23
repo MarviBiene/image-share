@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Image Share
+Comment=Capture, edit and share screenshots
+Comment[de]=Bildschirmfotos aufnehmen, bearbeiten und teilen
+Exec=image-share
+Icon=io.github.marvibiene.ImageShare
+Terminal=false
+Categories=Graphics;
+Keywords=Screenshot;Upload;SFTP;
+Actions=Capture;Fullscreen;
+
+[Desktop Action Capture]
+Name=Capture region
+Name[de]=Bereich aufnehmen
+Exec=image-share --capture
+
+[Desktop Action Fullscreen]
+Name=Capture full screen
+Name[de]=Vollbild aufnehmen
+Exec=image-share --fullscreen

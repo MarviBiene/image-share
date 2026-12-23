@@ -1,0 +1,25 @@
+.pad { padding: 21px 24px; }
+.title { font-size: 17pt; font-weight: 720; letter-spacing: -0.5px; }
+.brand { font-size: 14pt; font-weight: 700; }
+.hint { opacity: 0.78; font-size: 0.94em; }
+.caption { font-weight: 650; margin-top: 3px; }
+entry { min-height: 34px; border-radius: 6px; }
+button { min-height: 30px; border-radius: 7px; }
+.sidebar { padding: 23px 14px 15px; background: #162238; color: #eef4ff; }
+.sidebar .brand { color: white; }
+.group { font-weight: 700; color: #a4b8da; font-size: 0.78em; letter-spacing: 1.1px; margin: 20px 10px 6px; }
+.destination { color: #b6deff; margin: 0 10px 10px; }
+button.nav { background: transparent; color: #edf4ff; text-shadow: none; box-shadow: none; border: 0; padding: 6px 12px; }
+button.nav:hover { background: #273958; }
+button.primary { background: #2455c7; color: white; text-shadow: none; font-weight: bold; border: 0; padding: 5px 15px; }
+.sidebar button.primary { background: #3469dd; }
+button.primary:hover, .sidebar button.primary:hover { background: #2049ac; }
+button.item { background: alpha(currentColor,0.038); border: 1px solid alpha(currentColor,0.12); padding: 9px 14px; box-shadow: none; }
+button.item:hover { background: alpha(#448aff,0.14); }
+button.toggle:checked { background: #2351bc; color: white; text-shadow: none; }
+.canvas, .thumbnail { background: #222c3d; border-radius: 6px; }
+.status { font-size: 0.94em; border-top: 1px solid alpha(currentColor,0.16); padding-top: 10px; }
+.sidebar button.nav:checked { background: #3469dd; color: white; }
+.sidebar button.nav:checked:hover { background: #285ac5; }
+.section { font-size: 1.1em; font-weight: 700; margin-top: 12px; }
+.pref-row { padding: 12px 14px; border-radius: 9px; border: 1px solid alpha(currentColor,0.12); background: alpha(currentColor,0.035); }
